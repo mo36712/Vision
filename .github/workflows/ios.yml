@@ -1,0 +1,88 @@
+name: Build Vision IPA (unsigned)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Create iOS project
+        run: |
+          npx cap add ios
+          xcodebuild -version
+
+      - name: Set permissions in Info.plist
+        run: |
+          PLIST=ios/App/App/Info.plist
+          pb() { /usr/libexec/PlistBuddy -c "$1" "$PLIST" 2>/dev/null || true; }
+          pb "Delete :NSMicrophoneUsageDescription"
+          pb "Add :NSMicrophoneUsageDescription string 'Vision hoert dir zu, wenn du mit ihm sprichst.'"
+          pb "Delete :NSCameraUsageDescription"
+          pb "Add :NSCameraUsageDescription string 'Vision sieht durch deine Kamera, wenn du es ihm erlaubst.'"
+          pb "Delete :UIUserInterfaceStyle"
+          pb "Add :UIUserInterfaceStyle string Dark"
+          pb "Delete :UISupportedInterfaceOrientations"
+          pb "Add :UISupportedInterfaceOrientations array"
+          pb "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait"
+          cat "$PLIST"
+
+      - name: Sync web app into iOS project
+        run: npx cap sync ios
+
+      - name: Build app without signing
+        run: |
+          set -o pipefail
+          if [ -d ios/App/App.xcworkspace ]; then
+            TARGET=(-workspace ios/App/App.xcworkspace)
+          else
+            TARGET=(-project ios/App/App.xcodeproj)
+          fi
+          xcodebuild "${TARGET[@]}" \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: Pack IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "Gefunden: $APP"
+          mkdir -p ipa/Payload
+          cp -R "$APP" ipa/Payload/
+          (cd ipa && zip -qry ../Vision.ipa Payload)
+          ls -lh Vision.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vision-unsigned-ipa
+          path: Vision.ipa
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
