@@ -283,6 +283,22 @@ function Settings({
 
         <div className="group">
           <div className="field">
+            <span>Internet</span>
+            <button
+              className={'chip wide' + (settings.webSearch ? ' sel' : '')}
+              onClick={() => set('webSearch', !settings.webSearch)}
+            >
+              {settings.webSearch ? 'Websuche an: Vision recherchiert Aktuelles' : 'Websuche aus'}
+            </button>
+            <small>
+              Vision sucht selbst im Internet, wenn es um Neues geht (Produkte, Nachrichten, Preise, Wetter). Kostenlos
+              sind monatlich 5000 Suchanfragen. Ist die Suche aus oder geht sie nicht, antwortet er aus seinem Wissen.
+            </small>
+          </div>
+        </div>
+
+        <div className="group">
+          <div className="field">
             <span>Gesprächsmodus</span>
             <button
               className={'chip wide' + (settings.conversation ? ' sel' : '')}
@@ -570,10 +586,11 @@ export default function App() {
         models: s.models,
         name: s.name || 'Mohamed',
         facts: factsRef.current,
-        history: historyRef.current.slice(-16),
+        history: historyRef.current.slice(-24),
         mood: moodRef.current,
         lastChatAt: lastChatRef.current,
         homeStop: s.homeStop || 'Hausenring',
+        search: s.webSearch !== false,
         audioB64,
         imageB64,
         text,

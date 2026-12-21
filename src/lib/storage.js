@@ -45,6 +45,7 @@ export const DEFAULT_SETTINGS = {
   haptics: true,
   speak: true,
   conversation: false,
+  webSearch: true,
   homeStop: 'Hausenring',
   homeStopId: 'de:08111:2619',
 };
