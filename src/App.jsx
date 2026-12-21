@@ -8,7 +8,7 @@ import { startCamera, stopCamera, grabFrame } from './lib/camera.js';
 import { tap, forEmotion } from './lib/haptics.js';
 import { load, save, remove, loadSettings, DEFAULT_MODELS } from './lib/storage.js';
 import { fmtDayClock, parseLocalIso } from './lib/time.js';
-import { addReminder, listReminders, removeReminders, permissionState, ensurePermission } from './lib/notify.js';
+import { addReminder, listReminders, removeReminders, permissionState, ensurePermission, pendingCount, dueReminders } from './lib/notify.js';
 import { departures, trip } from './lib/transit.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -116,6 +116,7 @@ function Settings({
   factsCount,
   activeEmotion,
   notifState,
+  pending,
   onAskNotify,
 }) {
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
@@ -324,6 +325,12 @@ function Settings({
                 Test in 10 Sekunden
               </button>
             </div>
+            <small>
+              Status: {notifState === 'granted' ? 'erlaubt' : notifState === 'denied' ? 'in iOS abgelehnt' : 'noch nicht erlaubt'}
+              {pending !== null ? ' · ' + pending + ' bei iOS vorgemerkt' : ''}. Beim Test die App sofort in den Hintergrund
+              schieben (Home-Geste), denn nur dann zeigt iOS das Banner. Ist die App offen, sagt Vision die Erinnerung
+              selbst an.
+            </small>
             <small>Sag zum Beispiel: „Erinnere mich in 5 Minuten, dass ich Schokolade kaufen muss.“</small>
           </div>
         </div>
@@ -379,6 +386,7 @@ export default function App() {
   const [voices, setVoices] = useState([]);
   const [factsCount, setFactsCount] = useState(() => load('facts', []).length);
   const [notifState, setNotifState] = useState('prompt');
+  const [pending, setPending] = useState(null);
   const [boot, setBoot] = useState('intro'); // intro -> ready
   const [listenAuto, setListenAuto] = useState(false);
 
@@ -397,6 +405,7 @@ export default function App() {
   const moodRef = useRef({ emotion: 'neutral', intensity: 0.5 });
   const lastChatRef = useRef(load('lastChatAt', 0));
   const progressRef = useRef(Infinity);
+  const handledRef = useRef(new Set());
 
   settingsRef.current = settings;
 
@@ -480,7 +489,24 @@ export default function App() {
 
   useEffect(() => {
     if (coreRef.current) coreRef.current.setLift(showSettings);
+    if (showSettings) {
+      permissionState().then(setNotifState);
+      pendingCount().then(setPending);
+    }
   }, [showSettings]);
+
+  // Fällige Erinnerungen ansagen, solange die App offen ist (iOS zeigt Banner dann nicht zuverlässig)
+  useEffect(() => {
+    const id = setInterval(async () => {
+      if (document.hidden || phaseRef.current !== 'idle') return;
+      const due = dueReminders(handledRef.current);
+      if (!due.length) return;
+      for (const r of due) handledRef.current.add(r.id);
+      const text = 'Erinnerung: ' + due.map((r) => r.text).join('. Und ') + '.';
+      await deliver({ reply: text, emotion: 'curiosity', secondary: 'warmth', intensity: 0.8, expectsReply: false });
+    }, 1500);
+    return () => clearInterval(id);
+  }, []);
 
   // Sanfte Haptik, solange Vision nachdenkt
   useEffect(() => {
@@ -503,6 +529,7 @@ export default function App() {
         if (!at) throw new Error('Es fehlt der Zeitpunkt der Erinnerung.');
         const r = await addReminder(text, at);
         setNotifState('granted');
+        pendingCount().then(setPending);
         return 'Erinnerung gespeichert: "' + text + '" am ' + fmtDayClock(r.at) + ' Uhr.';
       },
       list_reminders: async () => {
@@ -769,13 +796,15 @@ export default function App() {
   const askNotify = async () => {
     const ok = await ensurePermission();
     setNotifState(ok ? 'granted' : await permissionState());
+    setPending(await pendingCount());
   };
 
   const testReminder = async () => {
     try {
       await addReminder('Das ist deine Test-Erinnerung von Vision.', new Date(Date.now() + 10000));
       setNotifState('granted');
-      setError('Test gesetzt. Schließe die App oder warte 10 Sekunden.');
+      setPending(await pendingCount());
+      setError('Test gesetzt. Schiebe die App jetzt in den Hintergrund, in 10 Sekunden kommt das Banner.');
     } catch (e) {
       setError(e && e.message ? e.message : String(e));
     }
@@ -905,6 +934,7 @@ export default function App() {
           factsCount={factsCount}
           activeEmotion={emotionId}
           notifState={notifState}
+          pending={pending}
           onAskNotify={askNotify}
         />
       )}

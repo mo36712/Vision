@@ -57,6 +57,16 @@ export async function addReminder(text, at) {
   await p.schedule({
     notifications: [{ id, title: 'Vision', body: text, schedule: { at } }],
   });
+  // Nachprüfen: hat iOS die Erinnerung wirklich angenommen?
+  try {
+    const pend = await p.getPending();
+    const list0 = (pend && pend.notifications) || [];
+    if (!list0.some((n) => Number(n.id) === id)) {
+      throw new Error('iOS hat die Erinnerung nicht angenommen. Prüfe in den iOS-Einstellungen, ob Vision Mitteilungen senden darf.');
+    }
+  } catch (e) {
+    if (/iOS hat/.test(e.message)) throw e;
+  }
   const list = futureList();
   list.push({ id, text, at: at.getTime() });
   save('reminders', list);
@@ -87,4 +97,22 @@ export async function removeReminders(match) {
     list.filter((r) => !hit.includes(r)),
   );
   return hit.length;
+}
+
+// Anzahl der von iOS tatsächlich vorgemerkten Benachrichtigungen (null = unbekannt)
+export async function pendingCount() {
+  const p = await getPlugin();
+  if (!p) return null;
+  try {
+    const r = await p.getPending();
+    return ((r && r.notifications) || []).length;
+  } catch {
+    return null;
+  }
+}
+
+// Erinnerungen, die gerade fällig wurden (für die Ansage, wenn die App offen ist)
+export function dueReminders(handled) {
+  const now = Date.now();
+  return load('reminders', []).filter((r) => r.at <= now + 500 && r.at > now - 90000 && !handled.has(r.id));
 }

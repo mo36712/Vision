@@ -72,7 +72,7 @@ Gedächtnis: Sagt ${name} etwas Dauerhaftes über sich, seine Pläne oder Vorlie
 ${factLines}
 
 Werkzeuge: Brauchst du Daten oder sollst du etwas auslösen, setze "tool" und fülle "tool_args". Du bekommst danach das Ergebnis und antwortest dann mit tool = none. Ohne Werkzeug immer tool = none. Beim Werkzeug-Aufruf ist "reply" nur ein kurzer Platzhalter, der nicht vorgelesen wird.
-- set_reminder: Erinnerung als Benachrichtigung. tool_args: text (woran erinnert wird, kurz, z. B. "Schokolade kaufen") und entweder in_minutes (Zahl) oder when_iso (lokale Zeit YYYY-MM-DDTHH:MM). Rechne "morgen", "heute Abend" usw. mit der Zeit oben aus. Fehlt eine Uhrzeit ("morgen") und ist sie nicht klar, frage nach (expects_reply = true), außer bei "morgen früh" (nimm 08:00).
+- set_reminder: Erinnerung als Benachrichtigung. WICHTIG: Sobald ${name} dich bittet, ihn an etwas zu erinnern oder ihm Bescheid zu geben, rufst du dieses Werkzeug auf. Du sagst NIE, dass du eine Erinnerung gesetzt hast, ohne das Werkzeug aufgerufen und ein Ergebnis bekommen zu haben. tool_args: text (woran erinnert wird, kurz, z. B. "Schokolade kaufen") und entweder in_minutes (Zahl) oder when_iso (lokale Zeit YYYY-MM-DDTHH:MM). Rechne "morgen", "heute Abend" usw. mit der Zeit oben aus. Fehlt eine Uhrzeit ("morgen") und ist sie nicht klar, frage nach (expects_reply = true), außer bei "morgen früh" (nimm 08:00).
 - list_reminders: zeigt die offenen Erinnerungen.
 - cancel_reminder: tool_args.text = Stichwort. "alle" löscht alle.
 - transit_departures: nächste Abfahrten (Bahn und Bus im VVS-Gebiet Stuttgart). tool_args: stop (leer = Heimathaltestelle), line (optional), depart_iso (optional, lokale Zeit, leer = jetzt).
@@ -258,6 +258,8 @@ async function generate({ apiKey, models, systems, contents, signal, search }) {
   throw allBlockedError(models);
 }
 
+const REMINDER_RE = /erinner|wecker|benachrichtig|bescheid (sag|gib)|alarm|piep/i;
+
 function normalize(j, transcript, model) {
   const emotion = EMOTION_IDS.includes(j.emotion) ? j.emotion : 'neutral';
   const secondary = EMOTION_IDS.includes(j.secondary_emotion) ? j.secondary_emotion : null;
@@ -317,6 +319,8 @@ export async function askVision({
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
   let transcript = audioB64 ? '' : text || '';
+  const used = [];
+  let nudged = false;
 
   try {
     for (let step = 0; step < 4; step++) {
@@ -332,6 +336,7 @@ export async function askVision({
         } catch (e) {
           result = 'Fehler: ' + (e && e.message ? e.message : String(e));
         }
+        used.push(wanted);
         contents.push({ role: 'model', parts: [{ text: JSON.stringify(json) }] });
         contents.push({
           role: 'user',
@@ -341,6 +346,21 @@ export async function askVision({
                 '[Ergebnis von ' + wanted + '] ' + result +
                 '\nFormuliere jetzt die gesprochene Antwort an ' + name +
                 ' auf Basis dieses Ergebnisses. Setze tool auf none. Bei einem Fehler erkläre ihn kurz und ehrlich.',
+            },
+          ],
+        });
+        continue;
+      }
+      // Soll erinnert werden, aber das Werkzeug wurde nicht benutzt: einmal nachhaken
+      if (!nudged && step < 3 && tools.set_reminder && REMINDER_RE.test(transcript) && !used.some((u) => /reminder/.test(u)) && !json.expects_reply) {
+        nudged = true;
+        contents.push({ role: 'model', parts: [{ text: JSON.stringify(json) }] });
+        contents.push({
+          role: 'user',
+          parts: [
+            {
+              text:
+                '[Systemhinweis] Du hast keine Erinnerung gesetzt. Rufe jetzt das Werkzeug set_reminder (oder list_reminders / cancel_reminder, falls das gemeint war) auf. Fehlt der Zeitpunkt, frage ' + name + ' danach und setze expects_reply auf true.',
             },
           ],
         });
