@@ -27,16 +27,8 @@ jobs:
           npx cap add ios
           xcodebuild -version
 
-      - name: App-Symbol und Startbild einsetzen
+      - name: Startbild einsetzen
         run: |
-          ICONSET=ios/App/App/Assets.xcassets/AppIcon.appiconset
-          mkdir -p "$ICONSET"
-          if ls "$ICONSET"/*.png >/dev/null 2>&1; then
-            for f in "$ICONSET"/*.png; do cp assets/icon-1024.png "$f"; done
-          else
-            cp assets/icon-1024.png "$ICONSET/AppIcon-512@2x.png"
-          fi
-          ls -l "$ICONSET"
           SPLASH=ios/App/App/Assets.xcassets/Splash.imageset
           if [ -d "$SPLASH" ]; then
             for f in "$SPLASH"/*.png; do cp assets/splash.png "$f"; done
