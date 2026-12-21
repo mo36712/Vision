@@ -121,8 +121,11 @@ function classify(status, data) {
   const details = JSON.stringify(err);
   const msg = err.message || '';
   if (status === 429 || err.status === 'RESOURCE_EXHAUSTED') {
-    const perMinute = /PerMinute|per minute/i.test(details) && !/PerDay|per day/i.test(details);
-    return { kind: 'quota', until: perMinute ? Date.now() + 65000 : nextPacificMidnight() };
+    const perDay = /PerDay|per day/i.test(details);
+    const info = Array.isArray(err.details) ? err.details.find((d) => d && d.retryDelay) : null;
+    const secs = info ? parseFloat(info.retryDelay) : NaN;
+    const wait = Number.isFinite(secs) ? Math.max(5, Math.min(secs + 1, 120)) : 45;
+    return { kind: 'quota', until: perDay ? nextPacificMidnight() : Date.now() + wait * 1000 };
   }
   if (status === 404) return { kind: 'missing' };
   if (status >= 500) return { kind: 'busy' };
@@ -133,10 +136,32 @@ function classify(status, data) {
 function allBlockedError(models) {
   const untils = models.map((m) => blockedUntil(m)).filter(Boolean);
   const first = untils.length ? Math.min(...untils) : Date.now() + 60000;
-  if (first - Date.now() < 5 * 60000) {
-    return new Error('Alle Modelle brauchen kurz Pause. Versuch es gleich noch einmal.');
-  }
-  return new Error('Alle kostenlosen Modelle sind für heute verbraucht. Es geht ab ' + fmtClock(new Date(first)) + ' Uhr wieder.');
+  const waitMs = Math.max(0, first - Date.now());
+  const e =
+    waitMs < 5 * 60000
+      ? new Error('Gerade sind alle Modelle ausgelastet. In ' + Math.ceil(waitMs / 1000) + ' Sekunden geht es wieder.')
+      : new Error('Alle kostenlosen Modelle sind für heute verbraucht. Es geht ab ' + fmtClock(new Date(first)) + ' Uhr wieder.');
+  e.blockedAll = true;
+  e.waitMs = waitMs;
+  return e;
+}
+
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    if (signal) {
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(t);
+          const err = new Error('abgebrochen');
+          err.name = 'AbortError';
+          reject(err);
+        },
+        { once: true }
+      );
+    }
+  });
 }
 
 /* ---------- Anfragen ---------- */
@@ -218,7 +243,7 @@ function buildBody(systems, contents, v, think) {
 }
 
 // Probiert die Modelle der Reihe nach. Leere Modelle werden bis zum Reset übersprungen.
-async function generate({ apiKey, models, systems, contents, signal, search, minVariant = 0, speed = 'fast' }) {
+async function generateOnce({ apiKey, models, systems, contents, signal, search, minVariant = 0, speed = 'fast' }) {
   const order = models.filter((m) => !blockedUntil(m));
   if (!order.length) throw allBlockedError(models);
 
@@ -271,7 +296,7 @@ async function generate({ apiKey, models, systems, contents, signal, search, min
         block(model, Date.now() + 24 * 3600 * 1000);
         skipModel = true;
       } else if (c.kind === 'busy') {
-        block(model, Date.now() + 30000);
+        block(model, Date.now() + 15000);
         skipModel = true;
       } else if (c.kind === 'bad') {
         lastBad = new Error('Gemini-Fehler 400: ' + (c.msg || 'unbekannt'));
@@ -287,6 +312,19 @@ async function generate({ apiKey, models, systems, contents, signal, search, min
 }
 
 const REMINDER_RE = /erinner|wecker|benachrichtig|bescheid (sag|gib)|alarm|piep/i;
+
+// Sind gerade alle Modelle kurz voll (Minutenlimit), wartet Vision die paar Sekunden ab, statt aufzugeben.
+async function generate(args) {
+  for (let i = 0; ; i++) {
+    try {
+      return await generateOnce(args);
+    } catch (e) {
+      if (!e || !e.blockedAll || i >= 2 || e.waitMs > 75000) throw e;
+      if (args.onWait) args.onWait(Math.ceil(e.waitMs / 1000));
+      await sleepAbortable(e.waitMs + 700, args.signal);
+    }
+  }
+}
 
 function normalize(j, transcript, model) {
   const emotion = EMOTION_IDS.includes(j.emotion) ? j.emotion : 'neutral';
@@ -322,6 +360,7 @@ export async function askVision({
   text,
   tools = {},
   onModel = () => {},
+  onWait = () => {},
 }) {
   if (!apiKey) throw new Error('Kein API-Key. Trage ihn in den Einstellungen ein.');
   if (!models || !models.length) throw new Error('Keine Modelle eingestellt.');
@@ -348,14 +387,14 @@ export async function askVision({
   const systems = { search: buildSystem({ ...base, search: true }), plain: buildSystem({ ...base, search: false }) };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
+  const timer = setTimeout(() => controller.abort(), 200000);
   let transcript = audioB64 ? '' : text || '';
   const used = [];
   let nudged = false;
 
   try {
     for (let step = 0; step < 4; step++) {
-      const { json, model } = await generate({ apiKey, models, systems, contents, signal: controller.signal, search, speed });
+      const { json, model } = await generate({ apiKey, models, systems, contents, signal: controller.signal, search, speed, onWait });
       onModel(model);
       if (!transcript && json.transcript) transcript = json.transcript;
 

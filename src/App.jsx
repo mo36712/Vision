@@ -436,6 +436,7 @@ export default function App() {
   const [pending, setPending] = useState(null);
   const [boot, setBoot] = useState('intro'); // intro -> ready
   const [listenAuto, setListenAuto] = useState(false);
+  const [note, setNote] = useState('');
 
   const canvasRef = useRef(null);
   const videoRef = useRef(null);
@@ -661,7 +662,8 @@ export default function App() {
       consolidatingRef.current = true;
       const s = settingsRef.current;
       const batch = next.pending.slice();
-      consolidateSelf({ apiKey: s.apiKey, models: s.models, name: s.name || 'Mohamed', image: next.image, notes: batch })
+      sleep(90000)
+        .then(() => consolidateSelf({ apiKey: s.apiKey, models: s.models, name: s.name || 'Mohamed', image: next.image, notes: batch }))
         .then((image) => {
           if (!image) return;
           const now = selfRef.current;
@@ -701,8 +703,10 @@ export default function App() {
         imageB64,
         text,
         tools: buildTools(),
+        onWait: (sec) => setNote('Kurz warten, Vision ist gleich wieder frei (' + sec + ' s) …'),
       });
 
+      setNote('');
       lastChatRef.current = Date.now();
       save('lastChatAt', lastChatRef.current);
 
@@ -725,6 +729,7 @@ export default function App() {
       setHeard(r.transcript);
       await deliver(r);
     } catch (e) {
+      setNote('');
       setError(e && e.message ? e.message : String(e));
       setPhaseBoth('idle');
     }
@@ -911,7 +916,7 @@ export default function App() {
     setFactsCount(0);
   };
 
-  const hint = phase === 'idle' && !subtitle ? STATUS.idle : phase === 'idle' ? '' : STATUS[phase];
+  const hint = note && phase === 'thinking' ? note : phase === 'idle' && !subtitle ? STATUS.idle : phase === 'idle' ? '' : STATUS[phase];
 
   if (fatal) {
     return (
