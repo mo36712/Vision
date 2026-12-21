@@ -1,12 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { VisionCore } from './core/VisionCore.js';
 import { EMOTIONS, EMOTION_IDS, emotionCss, emotionVoice } from './core/emotions.js';
-import { askVision } from './lib/gemini.js';
-import { Recorder } from './lib/audio.js';
+import { askVision, quotaStatus, clearQuota } from './lib/gemini.js';
+import { Recorder, unlockAudio } from './lib/audio.js';
 import { speak, stopSpeaking, unlock, onVoicesChanged } from './lib/speech.js';
 import { startCamera, stopCamera, grabFrame } from './lib/camera.js';
 import { tap, forEmotion } from './lib/haptics.js';
-import { load, save, remove, DEFAULT_SETTINGS, MODELS } from './lib/storage.js';
+import { load, save, remove, loadSettings, DEFAULT_MODELS } from './lib/storage.js';
+import { fmtDayClock, parseLocalIso } from './lib/time.js';
+import { addReminder, listReminders, removeReminders, permissionState, ensurePermission } from './lib/notify.js';
+import { departures, trip } from './lib/transit.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -63,6 +66,42 @@ const FlipIcon = () => (
   </Svg>
 );
 
+/* ---------- Text, der Wort für Wort erscheint, während Vision spricht ---------- */
+function Reveal({ text, progress }) {
+  const ref = useRef(null);
+  const words = useMemo(() => {
+    const out = [];
+    const re = /\S+/g;
+    let m;
+    while ((m = re.exec(text)) !== null) out.push({ w: m[0], at: m.index });
+    return out;
+  }, [text]);
+
+  let current = -1;
+  for (let i = 0; i < words.length; i++) if (words[i].at <= progress) current = i;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || progress === Infinity) return;
+    const w = el.querySelector('.w.cur');
+    if (w && el.scrollHeight > el.clientHeight) {
+      el.scrollTop = Math.max(0, w.offsetTop - el.clientHeight * 0.55);
+    }
+  }, [current, progress]);
+
+  return (
+    <p className="sub" ref={ref}>
+      {words.map((x, i) => (
+        <React.Fragment key={i}>
+          <span className={'w' + (i <= current ? ' on' : '') + (i === current && progress !== Infinity ? ' cur' : '')}>
+            {x.w}
+          </span>{' '}
+        </React.Fragment>
+      ))}
+    </p>
+  );
+}
+
 /* ---------- Einstellungen ---------- */
 function Settings({
   settings,
@@ -71,15 +110,30 @@ function Settings({
   onClose,
   onPreview,
   onTestVoice,
+  onTestReminder,
   onClearHistory,
   onClearFacts,
   factsCount,
   activeEmotion,
+  notifState,
+  onAskNotify,
 }) {
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
+  const [modelText, setModelText] = useState(settings.models.join('\n'));
+  const [, force] = useState(0);
+  const status = quotaStatus(settings.models);
+
+  const commitModels = () => {
+    const list = [...new Set(modelText.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean))];
+    const next = list.length ? list : DEFAULT_MODELS;
+    set('models', next);
+    setModelText(next.join('\n'));
+  };
+
   return (
     <div className="sheet-wrap">
       <div className="sheet">
+        <div className="grabber" />
         <div className="sheet-head">
           <h2>Einstellungen</h2>
           <button className="done" onClick={onClose}>
@@ -87,107 +141,193 @@ function Settings({
           </button>
         </div>
 
-        <label className="field">
-          <span>Gemini API-Key</span>
-          <input
-            type="password"
-            value={settings.apiKey}
-            onChange={(e) => set('apiKey', e.target.value.trim())}
-            placeholder="AIza…"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-          />
-          <small>Kostenlos in Google AI Studio erstellen. Der Key bleibt nur auf diesem iPhone.</small>
-        </label>
-
-        <label className="field">
-          <span>Modell</span>
-          <input
-            list="vision-models"
-            value={settings.model}
-            onChange={(e) => set('model', e.target.value.trim())}
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-          />
-          <datalist id="vision-models">
-            {MODELS.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-        </label>
-
-        <label className="field">
-          <span>Dein Name</span>
-          <input value={settings.name} onChange={(e) => set('name', e.target.value)} />
-        </label>
-
-        <label className="field">
-          <span>Stimme</span>
-          <select value={settings.voiceURI} onChange={(e) => set('voiceURI', e.target.value)}>
-            <option value="">Automatisch (beste deutsche Stimme)</option>
-            {voices.map((v) => (
-              <option key={v.voiceURI} value={v.voiceURI}>
-                {v.name} ({v.lang})
-              </option>
-            ))}
-          </select>
-          <small>
-            Für mehr Klang: iOS-Einstellungen, Bedienungshilfen, Gesprochene Inhalte, Stimmen, Deutsch, eine
-            „Erweitert“- oder „Premium“-Stimme laden.
-          </small>
-        </label>
-
-        <div className="row2">
+        <div className="group">
           <label className="field">
-            <span>Tempo {settings.rate.toFixed(2)}</span>
+            <span>Gemini API-Key</span>
             <input
-              type="range"
-              min="0.7"
-              max="1.3"
-              step="0.01"
-              value={settings.rate}
-              onChange={(e) => set('rate', Number(e.target.value))}
+              type="password"
+              value={settings.apiKey}
+              onChange={(e) => set('apiKey', e.target.value.trim())}
+              placeholder="AIza…"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
             />
+            <small>Kostenlos in Google AI Studio erstellen. Der Key bleibt nur auf diesem iPhone.</small>
           </label>
+
           <label className="field">
-            <span>Tonhöhe {settings.pitch.toFixed(2)}</span>
-            <input
-              type="range"
-              min="0.7"
-              max="1.3"
-              step="0.01"
-              value={settings.pitch}
-              onChange={(e) => set('pitch', Number(e.target.value))}
+            <span>Modelle (stärkstes zuerst)</span>
+            <textarea
+              rows={4}
+              value={modelText}
+              onChange={(e) => setModelText(e.target.value)}
+              onBlur={commitModels}
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
             />
+            <small>
+              Ist ein Modell für heute leer, nimmt Vision automatisch das nächste. Die Tageslimits setzen sich um
+              Mitternacht amerikanischer Westküstenzeit zurück, bei dir etwa um 9 Uhr morgens.
+            </small>
           </label>
-        </div>
 
-        <div className="row2">
-          <button className="chip wide" onClick={onTestVoice}>
-            Stimme testen
-          </button>
-          <button className={'chip wide' + (settings.haptics ? ' sel' : '')} onClick={() => set('haptics', !settings.haptics)}>
-            Haptik {settings.haptics ? 'an' : 'aus'}
-          </button>
-        </div>
-
-        <div className="field">
-          <span>Emotionen ansehen</span>
-          <div className="chips">
-            {EMOTION_IDS.map((id) => (
-              <button
-                key={id}
-                className={'chip' + (activeEmotion === id ? ' sel' : '')}
-                style={{ '--c': EMOTIONS[id].css }}
-                onClick={() => onPreview(id)}
-              >
+          <div className="mstat">
+            {status.map((m) => (
+              <div key={m.model} className={'ms' + (m.until ? ' empty' : '')}>
                 <i />
-                {EMOTIONS[id].label}
-              </button>
+                <b>{m.model}</b>
+                <em>{m.until ? 'leer bis ' + fmtDayClock(new Date(m.until)) : 'bereit'}</em>
+              </div>
             ))}
+            <div className="mbtns">
+              <button
+                className="chip"
+                onClick={() => {
+                  clearQuota();
+                  force((n) => n + 1);
+                }}
+              >
+                Sperren zurücksetzen
+              </button>
+              <button
+                className="chip"
+                onClick={() => {
+                  setModelText(DEFAULT_MODELS.join('\n'));
+                  set('models', DEFAULT_MODELS);
+                }}
+              >
+                Standardliste
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="group">
+          <label className="field">
+            <span>Dein Name</span>
+            <input value={settings.name} onChange={(e) => set('name', e.target.value)} />
+          </label>
+          <label className="field">
+            <span>Heimathaltestelle (Bahn und Bus)</span>
+            <input
+              value={settings.homeStop}
+              onChange={(e) => setSettings((s) => ({ ...s, homeStop: e.target.value, homeStopId: '' }))}
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+            />
+            <small>
+              Frag Vision zum Beispiel: „Wann fährt die nächste Bahn?“ oder „Wie komme ich zum Hauptbahnhof?“. Das
+              nutzt die Daten des VVS.
+            </small>
+          </label>
+        </div>
+
+        <div className="group">
+          <label className="field">
+            <span>Stimme</span>
+            <select value={settings.voiceURI} onChange={(e) => set('voiceURI', e.target.value)}>
+              <option value="">Automatisch (beste deutsche Stimme)</option>
+              {voices.map((v) => (
+                <option key={v.voiceURI} value={v.voiceURI}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+            <small>
+              Für mehr Klang: iOS-Einstellungen, Bedienungshilfen, Gesprochene Inhalte, Stimmen, Deutsch, eine
+              „Erweitert“- oder „Premium“-Stimme laden. Die Siri-Stimmen stellt iOS Apps leider nicht zur Verfügung.
+            </small>
+          </label>
+
+          <div className="row2">
+            <label className="field">
+              <span>Tempo {settings.rate.toFixed(2)}</span>
+              <input
+                type="range"
+                min="0.7"
+                max="1.3"
+                step="0.01"
+                value={settings.rate}
+                onChange={(e) => set('rate', Number(e.target.value))}
+              />
+            </label>
+            <label className="field">
+              <span>Tonhöhe {settings.pitch.toFixed(2)}</span>
+              <input
+                type="range"
+                min="0.7"
+                max="1.3"
+                step="0.01"
+                value={settings.pitch}
+                onChange={(e) => set('pitch', Number(e.target.value))}
+              />
+            </label>
+          </div>
+
+          <div className="row2">
+            <button className="chip wide" onClick={onTestVoice}>
+              Stimme testen
+            </button>
+            <button
+              className={'chip wide' + (settings.haptics ? ' sel' : '')}
+              onClick={() => set('haptics', !settings.haptics)}
+            >
+              Haptik {settings.haptics ? 'an' : 'aus'}
+            </button>
+          </div>
+        </div>
+
+        <div className="group">
+          <div className="field">
+            <span>Gesprächsmodus</span>
+            <button
+              className={'chip wide' + (settings.conversation ? ' sel' : '')}
+              onClick={() => set('conversation', !settings.conversation)}
+            >
+              {settings.conversation ? 'An: das Mikrofon öffnet sich nach jeder Antwort' : 'Aus: nur nach Rückfragen'}
+            </button>
+            <small>
+              Stellt Vision dir eine Frage, hört er automatisch zu. Im Gesprächsmodus tut er das nach jeder Antwort,
+              bis du eine Weile nichts sagst.
+            </small>
+          </div>
+        </div>
+
+        <div className="group">
+          <div className="field">
+            <span>Erinnerungen</span>
+            <div className="row2">
+              <button className="chip wide" onClick={onAskNotify}>
+                Benachrichtigungen: {notifState === 'granted' ? 'erlaubt' : notifState === 'denied' ? 'abgelehnt' : 'erlauben'}
+              </button>
+              <button className="chip wide" onClick={onTestReminder}>
+                Test in 10 Sekunden
+              </button>
+            </div>
+            <small>Sag zum Beispiel: „Erinnere mich in 5 Minuten, dass ich Schokolade kaufen muss.“</small>
+          </div>
+        </div>
+
+        <div className="group">
+          <div className="field">
+            <span>Emotionen ansehen</span>
+            <div className="chips">
+              {EMOTION_IDS.map((id) => (
+                <button
+                  key={id}
+                  className={'chip' + (activeEmotion === id ? ' sel' : '')}
+                  style={{ '--c': EMOTIONS[id].css }}
+                  onClick={() => onPreview(id)}
+                >
+                  <i />
+                  {EMOTIONS[id].label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -206,9 +346,10 @@ function Settings({
 
 /* ---------- App ---------- */
 export default function App() {
-  const [settings, setSettings] = useState(() => ({ ...DEFAULT_SETTINGS, ...load('settings', {}) }));
+  const [settings, setSettings] = useState(() => loadSettings());
   const [phase, setPhase] = useState('idle');
   const [subtitle, setSubtitle] = useState('');
+  const [progress, setProgress] = useState(Infinity);
   const [subKey, setSubKey] = useState(0);
   const [heard, setHeard] = useState('');
   const [error, setError] = useState('');
@@ -221,6 +362,9 @@ export default function App() {
   const [textValue, setTextValue] = useState('');
   const [voices, setVoices] = useState([]);
   const [factsCount, setFactsCount] = useState(() => load('facts', []).length);
+  const [notifState, setNotifState] = useState('prompt');
+  const [boot, setBoot] = useState('intro'); // intro -> ready
+  const [listenAuto, setListenAuto] = useState(false);
 
   const canvasRef = useRef(null);
   const videoRef = useRef(null);
@@ -229,11 +373,14 @@ export default function App() {
   const recorderRef = useRef(null);
 
   const phaseRef = useRef('idle');
+  const epochRef = useRef(0); // wird bei jeder Eingabe von dir erhöht; unterbricht automatische Abläufe
   const settingsRef = useRef(settings);
   const cameraOnRef = useRef(false);
   const historyRef = useRef(load('history', []));
   const factsRef = useRef(load('facts', []));
   const moodRef = useRef({ emotion: 'neutral', intensity: 0.5 });
+  const lastChatRef = useRef(load('lastChatAt', 0));
+  const progressRef = useRef(Infinity);
 
   settingsRef.current = settings;
 
@@ -241,6 +388,13 @@ export default function App() {
     phaseRef.current = p;
     setPhase(p);
     if (coreRef.current) coreRef.current.setState(p);
+  };
+
+  const setProg = (v) => {
+    const q = v === Infinity ? Infinity : Math.floor(v);
+    if (q === progressRef.current) return;
+    progressRef.current = q;
+    setProgress(q);
   };
 
   const applyEmotion = (id, secondary, intensity) => {
@@ -252,7 +406,7 @@ export default function App() {
     setEmotionId(id);
   };
 
-  /* --- Start: Kern, Stimmen, Aufräumen --- */
+  /* --- Start: Kern, Intro, Stimmen, Aufräumen --- */
   useEffect(() => {
     document.documentElement.style.setProperty('--accent', emotionCss('neutral'));
 
@@ -261,9 +415,11 @@ export default function App() {
       core = new VisionCore(canvasRef.current);
       coreRef.current = core;
       core.start();
+      core.playIntro();
     } catch (e) {
       setFatal(e.message || String(e));
     }
+    const t = setTimeout(() => setBoot('ready'), 2300);
 
     const onResize = () => core && core.resize();
     window.addEventListener('resize', onResize);
@@ -288,8 +444,10 @@ export default function App() {
     document.addEventListener('visibilitychange', onVis);
 
     const offVoices = onVoicesChanged(setVoices);
+    permissionState().then(setNotifState);
 
     return () => {
+      clearTimeout(t);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
       document.removeEventListener('visibilitychange', onVis);
@@ -315,11 +473,56 @@ export default function App() {
     return () => clearInterval(id);
   }, [phase, settings.haptics]);
 
+  /* --- Werkzeuge, die Vision benutzen darf --- */
+  const buildTools = () => {
+    const s = settingsRef.current;
+    const home = { name: s.homeStop, id: s.homeStopId };
+    return {
+      set_reminder: async (a) => {
+        const text = String(a.text || '').trim();
+        if (!text) throw new Error('Es fehlt, woran ich erinnern soll.');
+        let at = null;
+        if (typeof a.in_minutes === 'number' && a.in_minutes > 0) at = new Date(Date.now() + a.in_minutes * 60000);
+        else if (a.when_iso) at = parseLocalIso(a.when_iso);
+        if (!at) throw new Error('Es fehlt der Zeitpunkt der Erinnerung.');
+        const r = await addReminder(text, at);
+        setNotifState('granted');
+        return 'Erinnerung gespeichert: "' + text + '" am ' + fmtDayClock(r.at) + ' Uhr.';
+      },
+      list_reminders: async () => {
+        const list = listReminders();
+        if (!list.length) return 'Es gibt keine offenen Erinnerungen.';
+        return list.map((r) => '- ' + fmtDayClock(new Date(r.at)) + ' Uhr: ' + r.text).join('\n');
+      },
+      cancel_reminder: async (a) => {
+        const n = await removeReminders(a.text || '');
+        return n ? n + ' Erinnerung(en) gelöscht.' : 'Ich habe keine passende Erinnerung gefunden.';
+      },
+      transit_departures: async (a) => {
+        return departures(a, home);
+      },
+      transit_trip: async (a) => {
+        return trip(a, home);
+      },
+    };
+  };
+
   /* --- Gespräch --- */
+  const maybeAutoListen = async (r, epoch) => {
+    const s = settingsRef.current;
+    if (!(r.expectsReply || s.conversation)) return;
+    await sleep(350);
+    if (epochRef.current !== epoch || phaseRef.current !== 'idle' || document.hidden) return;
+    await startListening({ auto: true });
+  };
+
   const deliver = async (r) => {
     const s = settingsRef.current;
     const core = coreRef.current;
+    const epoch = epochRef.current;
     applyEmotion(r.emotion, r.secondary, r.intensity);
+    progressRef.current = -1;
+    setProgress(-1);
     setSubtitle(r.reply);
     setSubKey((k) => k + 1);
     if (s.haptics) forEmotion(r.emotion);
@@ -332,13 +535,25 @@ export default function App() {
         rate: s.rate * v.rate,
         pitch: s.pitch * v.pitch,
         onAmp: (a) => core && core.setAmp(a),
+        onProgress: setProg,
       });
     } else {
-      await sleep(Math.min(9000, 1200 + r.reply.length * 55));
+      // Ohne Ton läuft der Text in Lesegeschwindigkeit ein
+      const words = r.reply.split(/\s+/).length;
+      const total = Math.min(14000, 800 + words * 260);
+      const t0 = performance.now();
+      while (performance.now() - t0 < total && epochRef.current === epoch) {
+        setProg(((performance.now() - t0) / total) * r.reply.length * 1.02);
+        await sleep(60);
+      }
+      await sleep(600);
     }
+    setProg(Infinity);
+    if (epochRef.current !== epoch) return;
     if (phaseRef.current === 'speaking') {
       setPhaseBoth('idle');
       if (core) core.setEmotion(r.emotion, r.secondary, 0.5, r.intensity * 0.7);
+      await maybeAutoListen(r, epoch);
     }
   };
 
@@ -352,15 +567,21 @@ export default function App() {
     try {
       const r = await askVision({
         apiKey: s.apiKey,
-        model: s.model,
+        models: s.models,
         name: s.name || 'Mohamed',
         facts: factsRef.current,
         history: historyRef.current.slice(-16),
         mood: moodRef.current,
+        lastChatAt: lastChatRef.current,
+        homeStop: s.homeStop || 'Hausenring',
         audioB64,
         imageB64,
         text,
+        tools: buildTools(),
       });
+
+      lastChatRef.current = Date.now();
+      save('lastChatAt', lastChatRef.current);
 
       historyRef.current = [
         ...historyRef.current,
@@ -388,6 +609,7 @@ export default function App() {
     const rec = recorderRef.current;
     if (!rec) return;
     recorderRef.current = null;
+    const auto = rec.auto;
     if (coreRef.current) coreRef.current.setAmp(0);
     setPhaseBoth('thinking');
     let result;
@@ -400,37 +622,43 @@ export default function App() {
     }
     if (!result.heard) {
       setPhaseBoth('idle');
-      setError('Ich habe nichts gehört. Tippe und sprich noch einmal.');
+      // Bei automatisch geöffnetem Mikrofon ist Schweigen völlig in Ordnung
+      if (!auto) setError('Ich habe nichts gehört. Tippe und sprich noch einmal.');
       return;
     }
     await converse({ audioB64: result.b64 });
   };
 
-  const startListening = async () => {
+  const startListening = async ({ auto = false } = {}) => {
     setError('');
-    setHeard('');
+    if (!auto) setHeard('');
     const core = coreRef.current;
     const rec = new Recorder({
       onLevel: (l) => core && core.setAmp(l),
       onAutoStop: () => finishListening(),
+      auto,
     });
     try {
       await rec.start();
     } catch (e) {
-      setError('Mikrofon nicht verfügbar: ' + (e && e.message ? e.message : e));
+      if (!auto) setError('Mikrofon nicht verfügbar: ' + (e && e.message ? e.message : e));
       return;
     }
     recorderRef.current = rec;
+    setListenAuto(auto);
     setPhaseBoth('listening');
     if (settingsRef.current.haptics) tap('light');
   };
 
   const handleMic = async () => {
     unlock();
+    unlockAudio();
     const p = phaseRef.current;
     if (p === 'thinking') return;
+    epochRef.current++;
     if (p === 'speaking') {
       stopSpeaking();
+      setProg(Infinity);
       setPhaseBoth('idle');
       if (coreRef.current) coreRef.current.setAmp(0);
       return;
@@ -450,6 +678,8 @@ export default function App() {
   const submitText = async (e) => {
     e.preventDefault();
     unlock();
+    unlockAudio();
+    epochRef.current++;
     const t = textValue.trim();
     if (!t || phaseRef.current !== 'idle') return;
     if (!settingsRef.current.apiKey) {
@@ -485,6 +715,7 @@ export default function App() {
   };
 
   const toggleCamera = async () => {
+    unlockAudio();
     if (cameraOnRef.current) closeCamera();
     else await openCamera(facing);
   };
@@ -505,6 +736,7 @@ export default function App() {
 
   const testVoice = async () => {
     unlock();
+    unlockAudio();
     const s = settingsRef.current;
     const core = coreRef.current;
     setPhaseBoth('speaking');
@@ -515,6 +747,21 @@ export default function App() {
       onAmp: (a) => core && core.setAmp(a),
     });
     if (phaseRef.current === 'speaking') setPhaseBoth('idle');
+  };
+
+  const askNotify = async () => {
+    const ok = await ensurePermission();
+    setNotifState(ok ? 'granted' : await permissionState());
+  };
+
+  const testReminder = async () => {
+    try {
+      await addReminder('Das ist deine Test-Erinnerung von Vision.', new Date(Date.now() + 10000));
+      setNotifState('granted');
+      setError('Test gesetzt. Schließe die App oder warte 10 Sekunden.');
+    } catch (e) {
+      setError(e && e.message ? e.message : String(e));
+    }
   };
 
   const clearHistory = () => {
@@ -535,14 +782,16 @@ export default function App() {
   if (fatal) {
     return (
       <div className="fatal">
-        <h1>VISION</h1>
+        <h1>Vision</h1>
         <p>{fatal}</p>
       </div>
     );
   }
 
+  const showSub = subtitle && phase !== 'thinking' && (phase !== 'listening' || listenAuto);
+
   return (
-    <div className="app">
+    <div className={'app ' + boot + (cameraOn ? ' cam-on' : '') + (showSettings ? ' sheet-open' : '')}>
       <canvas ref={canvasRef} className="stage" onClick={handleMic} />
 
       <div className={'cam' + (cameraOn ? ' on' : '')}>
@@ -553,37 +802,42 @@ export default function App() {
         <i className="c br" />
         <div className="scan" />
         {cameraOn && (
-          <button className="flip" onClick={flipCamera} aria-label="Kamera wechseln">
+          <button className="flip glass" onClick={flipCamera} aria-label="Kamera wechseln">
             <FlipIcon />
           </button>
         )}
       </div>
 
       <header className="top">
-        <span className="brand">VISION</span>
-        <span className="pill">
+        <span className="brand">Vision</span>
+        <span className="pill glass">
           <i />
           {EMOTIONS[emotionId].label}
         </span>
       </header>
 
+      <div className="wordmark" aria-hidden="true">
+        <span>Vision</span>
+      </div>
+
       <div className="bottom">
         {heard && phase !== 'listening' && <p className="heard">„{heard}“</p>}
         {error && (
-          <p className="error" onClick={() => setError('')}>
+          <p className="error glass" onClick={() => setError('')}>
             {error}
           </p>
         )}
-        {subtitle && phase !== 'listening' && phase !== 'thinking' ? (
-          <p key={subKey} className="sub">
-            {subtitle}
-          </p>
+        {showSub ? (
+          <div key={subKey} className="subcard glass">
+            <Reveal text={subtitle} progress={progress} />
+          </div>
         ) : (
           <p className="hint">{hint}</p>
         )}
+        {showSub && phase === 'listening' && <p className="hint">{STATUS.listening}</p>}
 
         {textMode && (
-          <form className="textbar" onSubmit={submitText}>
+          <form className="textbar glass" onSubmit={submitText}>
             <input
               value={textValue}
               onChange={(e) => setTextValue(e.target.value)}
@@ -594,7 +848,7 @@ export default function App() {
           </form>
         )}
 
-        <div className="controls">
+        <div className="dock glass">
           <button className={'ib' + (cameraOn ? ' on' : '')} onClick={toggleCamera} aria-label="Kamera">
             <CameraIcon />
           </button>
@@ -628,10 +882,13 @@ export default function App() {
           onClose={() => setShowSettings(false)}
           onPreview={previewEmotion}
           onTestVoice={testVoice}
+          onTestReminder={testReminder}
           onClearHistory={clearHistory}
           onClearFacts={clearFacts}
           factsCount={factsCount}
           activeEmotion={emotionId}
+          notifState={notifState}
+          onAskNotify={askNotify}
         />
       )}
     </div>

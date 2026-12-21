@@ -27,20 +27,36 @@ export function remove(key) {
   }
 }
 
+// Stärkstes Modell zuerst. Ist es für heute leer, nimmt Vision automatisch das nächste.
+export const DEFAULT_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+];
+
 export const DEFAULT_SETTINGS = {
   apiKey: '',
-  model: 'gemini-3.8-flash',
+  models: DEFAULT_MODELS,
   name: 'Mohamed',
   voiceURI: '',
   rate: 1.0,
   pitch: 1.0,
   haptics: true,
   speak: true,
+  conversation: false,
+  homeStop: 'Hausenring',
+  homeStopId: 'de:08111:2619',
 };
 
-export const MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-];
+export function loadSettings() {
+  const saved = load('settings', {});
+  const s = { ...DEFAULT_SETTINGS, ...saved };
+  if (!Array.isArray(saved.models) || saved.models.length === 0) {
+    // Übernimmt das früher gewählte Modell an erster Stelle
+    const first = typeof saved.model === 'string' && saved.model ? [saved.model] : [];
+    s.models = [...new Set([...first, ...DEFAULT_MODELS])];
+  }
+  delete s.model;
+  return s;
+}

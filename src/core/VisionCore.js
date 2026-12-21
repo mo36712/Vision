@@ -56,6 +56,8 @@ export class VisionCore {
 
     this.compact = false;
     this.lift = false;
+    this.intro = 1;
+    this.introActive = false;
     this.layout = { cx: 0, cy: 0.12, r: 0.14 };
     this.layoutTarget = { ...this.layout };
 
@@ -122,6 +124,13 @@ export class VisionCore {
     this.burst = 1;
   }
 
+  // Start-Animation: Kern zündet aus einem Lichtpunkt
+  playIntro() {
+    this.intro = 0;
+    this.introActive = true;
+    this.burst = 0;
+  }
+
   setCompact(on) {
     this.compact = !!on;
     this.updateLayoutTarget();
@@ -137,7 +146,7 @@ export class VisionCore {
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
     const base = 0.3 * Math.min(aspect, 0.75);
     if (this.compact) {
-      this.layoutTarget = { cx: 0, cy: -0.16, r: base * 0.5 };
+      this.layoutTarget = { cx: 0, cy: -0.045, r: base * 0.45 };
     } else if (this.lift) {
       this.layoutTarget = { cx: 0, cy: 0.3, r: base * 0.8 };
     } else {
@@ -223,6 +232,22 @@ export class VisionCore {
     this.burst *= Math.exp(-dt * 2.2);
     if (this.burst < 0.002) this.burst = 0;
 
+    // Intro: Radius und Helligkeit laufen von 0 auf voll (mit leichtem Überschwingen)
+    let introScale = 1;
+    let introBright = 1;
+    if (this.introActive) {
+      const prev = this.intro;
+      this.intro = Math.min(1, this.intro + dt / 1.9);
+      const t = this.intro;
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      const back = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+      introScale = 0.03 + 0.97 * back;
+      introBright = Math.min(1, t * 2.5);
+      if (prev < 0.55 && this.intro >= 0.55) this.burst = 1;
+      if (this.intro >= 1) this.introActive = false;
+    }
+
     // Zeit (Phasen werden aufintegriert, damit Tempowechsel nicht springen)
     this.time += dt;
     const stateBoost = 1 + this.stateMix.think * 0.8;
@@ -248,14 +273,14 @@ export class VisionCore {
       gl.vertexAttribPointer(this.orbPosLoc, 2, gl.FLOAT, false, 0, 0);
       gl.uniform2f(u.uRes, W, H);
       gl.uniform2f(u.uCenter, this.layout.cx, this.layout.cy);
-      gl.uniform1f(u.uRadius, this.layout.r);
+      gl.uniform1f(u.uRadius, this.layout.r * introScale);
       gl.uniform1f(u.uTime, this.time);
       gl.uniform1f(u.uPhase, this.phase);
       gl.uniform1f(u.uSwirlT, this.swirlT);
       gl.uniform3fv(u.uColA, this.cur.a);
       gl.uniform3fv(u.uColB, this.cur.b);
       gl.uniform1f(u.uTurb, this.cur.turb);
-      gl.uniform1f(u.uBright, this.cur.bright);
+      gl.uniform1f(u.uBright, this.cur.bright * introBright);
       gl.uniform1f(u.uRays, this.cur.rays);
       gl.uniform1f(u.uAmp, this.amp);
       gl.uniform1f(u.uThink, this.stateMix.think);
@@ -279,12 +304,12 @@ export class VisionCore {
       gl.uniform1f(u.uRiseT, this.riseT);
       gl.uniform1f(u.uSwirlT, this.swirlT);
       gl.uniform1f(u.uAspect, aspect);
-      gl.uniform1f(u.uRadius, this.layout.r);
+      gl.uniform1f(u.uRadius, this.layout.r * introScale);
       gl.uniform2f(u.uCenter, this.layout.cx, this.layout.cy);
       gl.uniform1f(u.uSpread, this.cur.spread);
       gl.uniform1f(u.uGravity, this.cur.gravity);
       gl.uniform1f(u.uJitter, this.cur.jitter);
-      gl.uniform1f(u.uBright, this.cur.bright);
+      gl.uniform1f(u.uBright, this.cur.bright * introBright);
       gl.uniform1f(u.uAmp, this.amp);
       gl.uniform1f(u.uDpr, this.dpr);
       gl.uniform3fv(u.uColA, this.cur.a);

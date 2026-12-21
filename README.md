@@ -17,6 +17,22 @@ Persönliche KI-App mit leuchtendem Emotions-Kern. Nur für den Eigengebrauch.
 3. Auf den Kern tippen und sprechen. Ein weiterer Tipp beendet die Aufnahme, sonst hört Vision von selbst auf, wenn du fertig bist.
 4. Bessere Stimme: iOS-Einstellungen, Bedienungshilfen, Gesprochene Inhalte, Stimmen, Deutsch, eine "Erweitert"- oder "Premium"-Stimme laden. Danach in Vision unter Stimme auswählen.
 
+## Neu in Version 2
+
+- Startbild mit App-Symbol, Kern zündet beim Öffnen
+- Erinnerungen per Sprache ("Erinnere mich in 5 Minuten, dass ich Schokolade kaufen muss"), kommen als Benachrichtigung
+- Bahn und Bus (VVS) per Sprache, Heimathaltestelle in den Einstellungen
+- Zeitgefühl: Vision kennt Datum, Uhrzeit und wie lange das letzte Gespräch her ist
+- Automatischer Modellwechsel (nur kostenlose Modelle), Reihenfolge in den Einstellungen
+- Text erscheint Wort für Wort mit Glühen, während Vision spricht
+- Mikrofon öffnet sich nach einer Rückfrage automatisch, optional nach jeder Antwort (Gesprächsmodus)
+- Kein vorzeitiges Abbrechen mehr beim Sprechen (neue Pausenerkennung, 2,4 Sekunden)
+- Liquid-Glass-Design und neuer Kern
+
+## Update installieren
+
+Neue `Vision.ipa` mit demselben Zertifikat und derselben Bundle-ID (`com.mohamed.vision`) signieren und über die alte App installieren. Die alte App nicht vorher löschen, sonst sind Key und Verlauf weg.
+
 ## Aufbau
 
 - `src/core/` Kern (WebGL-Shader, Partikel) und die 12 Emotionen

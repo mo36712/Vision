@@ -44,8 +44,18 @@ export function unlock() {
   }
 }
 
+// Jede Ausgabe bekommt eine Nummer. Wird sie abgebrochen, darf sie nicht mit dem nächsten Satz weitermachen.
+let gen = 0;
+let endCurrent = null;
+
 export function stopSpeaking() {
   if (!synth) return;
+  gen++;
+  if (endCurrent) {
+    const f = endCurrent;
+    endCurrent = null;
+    f(false);
+  }
   try {
     synth.cancel();
   } catch {
@@ -53,50 +63,89 @@ export function stopSpeaking() {
   }
 }
 
-function splitSentences(text) {
-  const parts = text.match(/[^.!?…\n]+[.!?…]*\s*/g);
-  return (parts || [text]).map((s) => s.trim()).filter(Boolean);
+// Gleiche Länge wie vorher, damit die Zeichenpositionen für die Textanimation stimmen.
+// Durchgängig großgeschriebene Wörter würde die Stimme sonst Buchstabe für Buchstabe lesen.
+function prepare(text) {
+  return text.replace(/\bVISION\b/g, 'Vision');
 }
 
-// Spricht den Text satzweise. onAmp bekommt eine künstliche Lautstärke (0..1), damit der Kern mitatmet.
-export function speak(text, { voiceURI = '', rate = 1, pitch = 1, onAmp = () => {} } = {}) {
+function splitSentences(text) {
+  const re = /[^.!?…\n]+[.!?…]*\s*/g;
+  const out = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const raw = m[0];
+    const lead = raw.length - raw.trimStart().length;
+    const t = raw.trim();
+    if (t) out.push({ t, off: m.index + lead });
+  }
+  return out.length ? out : [{ t: text.trim(), off: 0 }];
+}
+
+// Spricht den Text satzweise.
+// onAmp bekommt eine künstliche Lautstärke (0..1), damit der Kern mitatmet.
+// onProgress bekommt die Zeichenposition des gerade gesprochenen Worts (für die Textanimation).
+export function speak(text, { voiceURI = '', rate = 1, pitch = 1, onAmp = () => {}, onProgress = () => {} } = {}) {
   return new Promise((resolve) => {
     if (!synth) {
       resolve(false);
       return;
     }
     stopSpeaking();
+    const myGen = gen;
 
+    const clean = prepare(text);
     const voices = getGermanVoices();
     const voice = (voiceURI && voices.find((v) => v.voiceURI === voiceURI)) || voices[0] || null;
 
     let kick = 0;
+    let progress = 0;
+    let lastBoundary = performance.now();
     const iv = setInterval(() => {
       kick *= 0.8;
       const t = performance.now() / 1000;
       onAmp(Math.min(1, 0.16 + 0.1 * Math.sin(t * 9) + 0.55 * kick));
+      // Falls das Gerät keine Wort-Signale schickt, läuft der Text nach Schätzung weiter
+      if (performance.now() - lastBoundary > 900 && progress < clean.length) {
+        progress += 0.35 * rate;
+        onProgress(progress);
+      }
     }, 33);
 
     const finish = (ok) => {
+      if (endCurrent === finish) endCurrent = null;
       clearInterval(iv);
       onAmp(0);
+      onProgress(Infinity);
       resolve(ok);
     };
 
-    const sentences = splitSentences(text);
+    const sentences = splitSentences(clean);
     let i = 0;
+    endCurrent = finish;
     const next = () => {
+      if (myGen !== gen) return;
       if (i >= sentences.length) return finish(true);
-      const u = new SpeechSynthesisUtterance(sentences[i++]);
+      const s = sentences[i++];
+      const u = new SpeechSynthesisUtterance(s.t);
       u.lang = voice ? voice.lang : 'de-DE';
       if (voice) u.voice = voice;
       u.rate = rate;
       u.pitch = pitch;
-      u.onboundary = () => {
+      u.onstart = () => {
+        progress = Math.max(progress, s.off);
+        onProgress(progress);
+      };
+      u.onboundary = (e) => {
         kick = 1;
+        lastBoundary = performance.now();
+        progress = Math.max(progress, s.off + (e.charIndex || 0));
+        onProgress(progress);
       };
       u.onend = next;
-      u.onerror = () => finish(false);
+      u.onerror = () => {
+        if (myGen === gen) finish(false);
+      };
       synth.speak(u);
     };
     next();

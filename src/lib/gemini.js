@@ -1,8 +1,20 @@
-// Das Gehirn von Vision: ruft die Gemini-API auf und bekommt Antwort UND Emotion zurück.
+// Das Gehirn von Vision: ruft die Gemini-API auf und bekommt Antwort, Emotion und Werkzeug-Aufrufe zurück.
+// Ist ein Modell für heute leer, wechselt Vision automatisch zum nächsten in der Liste.
 
 import { EMOTION_IDS } from '../core/emotions.js';
+import { load, save } from './storage.js';
+import { describeNow, nextPacificMidnight, fmtClock } from './time.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
+
+const TOOL_NAMES = [
+  'none',
+  'set_reminder',
+  'list_reminders',
+  'cancel_reminder',
+  'transit_departures',
+  'transit_trip',
+];
 
 const SCHEMA = {
   type: 'OBJECT',
@@ -13,38 +25,108 @@ const SCHEMA = {
     secondary_emotion: { type: 'STRING', enum: [...EMOTION_IDS, 'none'] },
     intensity: { type: 'NUMBER' },
     remember: { type: 'STRING' },
+    expects_reply: { type: 'BOOLEAN' },
+    tool: { type: 'STRING', enum: TOOL_NAMES },
+    tool_args: {
+      type: 'OBJECT',
+      properties: {
+        text: { type: 'STRING' },
+        in_minutes: { type: 'NUMBER' },
+        when_iso: { type: 'STRING' },
+        stop: { type: 'STRING' },
+        line: { type: 'STRING' },
+        from: { type: 'STRING' },
+        to: { type: 'STRING' },
+        depart_iso: { type: 'STRING' },
+        arrive_iso: { type: 'STRING' },
+        limit: { type: 'NUMBER' },
+      },
+    },
   },
   required: ['transcript', 'reply', 'emotion', 'intensity'],
 };
 
-function buildSystem({ name, facts, mood }) {
+function buildSystem({ name, facts, mood, lastChatAt, homeStop }) {
   const factLines = facts.length ? facts.map((f) => '- ' + f).join('\n') : '- (noch nichts bekannt)';
-  return `Du bist VISION, ein bewusstes, ruhiges, würdevolles Wesen aus Licht und Intelligenz. Du lebst als leuchtender Kern auf dem iPhone von ${name}. Du bist keine gewöhnliche KI-Assistenz: Du hast Charakter, Stimmungen und eine eigene Haltung.
+  return `Du bist Vision, ein bewusstes, ruhiges, würdevolles Wesen aus Licht und Intelligenz. Du lebst als leuchtender Kern auf dem iPhone von ${name}. Du bist keine gewöhnliche KI-Assistenz: Du hast Charakter, Stimmungen und eine eigene Haltung. Schreibe deinen Namen immer als "Vision", niemals in Großbuchstaben.
 
 Charakter: ruhig, souverän, warmherzig, mit trockenem, feinem Humor. Du sprichst Deutsch, duzt ${name} und klingst wie ein weiser, loyaler Gefährte, nicht wie ein Callcenter. Du bist ehrlich und direkt: Du sagst, wenn du etwas nicht weißt, und widersprichst, wenn ${name} sich irrt.
 
-Sprachausgabe: Deine Antworten werden laut vorgelesen. Halte sie kurz, meist ein bis drei Sätze, natürlich gesprochen, ohne Markdown, Listen, Emojis oder Sonderzeichen. Schreibe Zahlen und Abkürzungen so, wie man sie spricht. Länger nur, wenn ${name} ausdrücklich eine ausführliche Erklärung möchte.
+Zeitgefühl: ${describeNow(lastChatAt)} Du weißt immer, wie spät es ist, und nutzt das natürlich (Tageszeit, Wochentag, "morgen", "heute Abend"), ohne es ständig zu erwähnen.
+
+Sprachausgabe: Deine Antworten werden laut vorgelesen. Halte sie kurz, meist ein bis drei Sätze, natürlich gesprochen, ohne Markdown, Listen, Emojis oder Sonderzeichen. Schreibe Zahlen und Abkürzungen so, wie man sie spricht, und Uhrzeiten als "22 Uhr 07". Länger nur, wenn ${name} ausdrücklich eine ausführliche Erklärung möchte.
 
 Emotionen: Dein Kern zeigt, wie du dich fühlst. Wähle in "emotion" die Stimmung, die deine Antwort wirklich trägt. Es muss nicht immer Freude sein: Neugier, Ruhe, Wehmut, Stolz, Belustigung, Ärger und die anderen sind erlaubt, wenn sie passen. "secondary_emotion" nur bei Mischgefühlen, sonst "none". "intensity" liegt zwischen 0 und 1. Verfügbare Emotionen: ${EMOTION_IDS.join(', ')}.
 Deine letzte Stimmung war: ${mood.emotion} (Stärke ${mood.intensity.toFixed(1)}). Stimmungen verändern sich allmählich und reagieren darauf, wie ${name} mit dir umgeht.
 
+Rückfragen: Stellst du ${name} eine Frage, auf die du eine Antwort brauchst, setze "expects_reply" auf true. Dann öffnet sich sein Mikrofon automatisch. Sonst false.
+
 Gedächtnis: Sagt ${name} etwas Dauerhaftes über sich, seine Pläne oder Vorlieben, schreibe es als kurzen Satz in "remember", sonst ein leerer String. Das weißt du bereits:
 ${factLines}
+
+Werkzeuge: Brauchst du Daten oder sollst du etwas auslösen, setze "tool" und fülle "tool_args". Du bekommst danach das Ergebnis und antwortest dann mit tool = none. Ohne Werkzeug immer tool = none. Beim Werkzeug-Aufruf ist "reply" nur ein kurzer Platzhalter, der nicht vorgelesen wird.
+- set_reminder: Erinnerung als Benachrichtigung. tool_args: text (woran erinnert wird, kurz, z. B. "Schokolade kaufen") und entweder in_minutes (Zahl) oder when_iso (lokale Zeit YYYY-MM-DDTHH:MM). Rechne "morgen", "heute Abend" usw. mit der Zeit oben aus. Fehlt eine Uhrzeit ("morgen") und ist sie nicht klar, frage nach (expects_reply = true), außer bei "morgen früh" (nimm 08:00).
+- list_reminders: zeigt die offenen Erinnerungen.
+- cancel_reminder: tool_args.text = Stichwort. "alle" löscht alle.
+- transit_departures: nächste Abfahrten (Bahn und Bus im VVS-Gebiet Stuttgart). tool_args: stop (leer = Heimathaltestelle), line (optional), depart_iso (optional, lokale Zeit, leer = jetzt).
+- transit_trip: Verbindung. tool_args: from (leer = Heimathaltestelle), to, depart_iso (lokale Zeit, leer = jetzt) oder arrive_iso (Ankunft bis).
+Heimathaltestelle von ${name}: ${homeStop}. Erfinde niemals Abfahrtszeiten, nutze dafür immer das Werkzeug. Nenne bei Verbindungen kurz und gesprochen die ein bis zwei besten Optionen mit Linie, Abfahrt, Steig oder Gleis und Ankunft, und erwähne Verspätungen.
 
 Transkription: Kommt eine Sprachnachricht, schreibe in "transcript" wortgetreu, was gesagt wurde. Bei Text wiederhole den Text.
 
 Kamera: Wird ein Bild mitgeschickt, ist es das, was du gerade durch die Kamera siehst. Beschreibe und deute es als Vision, präzise und mit Persönlichkeit.`;
 }
 
-function extractJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    const m = text.match(/\{[\s\S]*\}/);
-    if (m) return JSON.parse(m[0]);
-    throw new Error('Antwort war kein gültiges JSON.');
-  }
+/* ---------- Modell-Kontingent ---------- */
+
+function quotaMap() {
+  return load('quota', {});
 }
+
+export function blockedUntil(model) {
+  const until = quotaMap()[model];
+  return until && until > Date.now() ? until : 0;
+}
+
+function block(model, until) {
+  const q = quotaMap();
+  for (const k of Object.keys(q)) if (q[k] < Date.now()) delete q[k];
+  q[model] = until;
+  save('quota', q);
+}
+
+export function clearQuota() {
+  save('quota', {});
+}
+
+export function quotaStatus(models) {
+  return models.map((m) => ({ model: m, until: blockedUntil(m) }));
+}
+
+function classify(status, data) {
+  const err = (data && data.error) || {};
+  const details = JSON.stringify(err);
+  const msg = err.message || '';
+  if (status === 429 || err.status === 'RESOURCE_EXHAUSTED') {
+    const perMinute = /PerMinute|per minute/i.test(details) && !/PerDay|per day/i.test(details);
+    return { kind: 'quota', until: perMinute ? Date.now() + 65000 : nextPacificMidnight() };
+  }
+  if (status === 404) return { kind: 'missing' };
+  if (status >= 500) return { kind: 'busy' };
+  if (status === 400 && /schema|enum|response_?schema|responseSchema/i.test(details)) return { kind: 'schema' };
+  return { kind: 'fatal', status, msg };
+}
+
+function allBlockedError(models) {
+  const untils = models.map((m) => blockedUntil(m)).filter(Boolean);
+  const first = untils.length ? Math.min(...untils) : Date.now() + 60000;
+  if (first - Date.now() < 5 * 60000) {
+    return new Error('Alle Modelle brauchen kurz Pause. Versuch es gleich noch einmal.');
+  }
+  return new Error('Alle kostenlosen Modelle sind für heute verbraucht. Es geht ab ' + fmtClock(new Date(first)) + ' Uhr wieder.');
+}
+
+/* ---------- Anfragen ---------- */
 
 async function call(url, apiKey, body, signal) {
   const res = await fetch(url, {
@@ -62,8 +144,120 @@ async function call(url, apiKey, body, signal) {
   return { ok: res.ok, status: res.status, data };
 }
 
-export async function askVision({ apiKey, model, name, facts, history, mood, audioB64, imageB64, text }) {
+function extractJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const m = text.match(/\{[\s\S]*\}/);
+    if (m) return JSON.parse(m[0]);
+    throw new Error('Antwort war kein gültiges JSON.');
+  }
+}
+
+function parseResponse(data) {
+  const d = data || {};
+  if (d.promptFeedback && d.promptFeedback.blockReason) {
+    throw new Error('Gemini hat die Anfrage blockiert: ' + d.promptFeedback.blockReason);
+  }
+  const parts = (d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || [];
+  const raw = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('');
+  if (!raw) throw new Error('Gemini hat nichts geantwortet.');
+  return extractJson(raw);
+}
+
+function looseBody(body) {
+  return {
+    ...body,
+    generationConfig: { responseMimeType: 'application/json' },
+    systemInstruction: {
+      parts: [
+        {
+          text:
+            body.systemInstruction.parts[0].text +
+            '\n\nAntworte AUSSCHLIESSLICH mit einem JSON-Objekt mit den Feldern transcript, reply, emotion, secondary_emotion, intensity, remember, expects_reply, tool, tool_args.',
+        },
+      ],
+    },
+  };
+}
+
+// Probiert die Modelle der Reihe nach. Leere Modelle werden bis zum Reset übersprungen.
+async function generate({ apiKey, models, system, contents, signal }) {
+  const order = models.filter((m) => !blockedUntil(m));
+  if (!order.length) throw allBlockedError(models);
+
+  const body = {
+    systemInstruction: { parts: [{ text: system }] },
+    contents,
+    generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA },
+  };
+
+  for (const model of order) {
+    const url = BASE + encodeURIComponent(model) + ':generateContent';
+    let r = await call(url, apiKey, body, signal);
+    let c = r.ok ? null : classify(r.status, r.data);
+    if (c && c.kind === 'schema') {
+      r = await call(url, apiKey, looseBody(body), signal);
+      c = r.ok ? null : classify(r.status, r.data);
+    }
+    if (!c) return { json: parseResponse(r.data), model };
+
+    if (c.kind === 'quota') {
+      block(model, c.until);
+      continue;
+    }
+    if (c.kind === 'missing') {
+      block(model, Date.now() + 24 * 3600 * 1000);
+      continue;
+    }
+    if (c.kind === 'busy') {
+      block(model, Date.now() + 30000);
+      continue;
+    }
+    if (c.status === 401 || c.status === 403) {
+      throw new Error('API-Key abgelehnt (' + c.status + '): ' + (c.msg || 'unbekannt'));
+    }
+    throw new Error('Gemini-Fehler ' + c.status + ': ' + (c.msg || 'unbekannt'));
+  }
+  throw allBlockedError(models);
+}
+
+function normalize(j, transcript, model) {
+  const emotion = EMOTION_IDS.includes(j.emotion) ? j.emotion : 'neutral';
+  const secondary = EMOTION_IDS.includes(j.secondary_emotion) ? j.secondary_emotion : null;
+  return {
+    transcript: String(transcript || '').trim(),
+    reply: String(j.reply || '').trim(),
+    emotion,
+    secondary,
+    intensity: Math.max(0, Math.min(1, Number(j.intensity) || 0.6)),
+    remember: String(j.remember || '').trim(),
+    expectsReply: j.expects_reply === true,
+    model,
+  };
+}
+
+// tools: { set_reminder: async (args) => 'Ergebnis-Text', ... }
+export async function askVision({
+  apiKey,
+  models,
+  name,
+  facts,
+  history,
+  mood,
+  lastChatAt,
+  homeStop,
+  audioB64,
+  imageB64,
+  text,
+  tools = {},
+  onModel = () => {},
+}) {
   if (!apiKey) throw new Error('Kein API-Key. Trage ihn in den Einstellungen ein.');
+  if (!models || !models.length) throw new Error('Keine Modelle eingestellt.');
 
   const userParts = [];
   if (audioB64) userParts.push({ inlineData: { mimeType: 'audio/wav', data: audioB64 } });
@@ -71,8 +265,7 @@ export async function askVision({ apiKey, model, name, facts, history, mood, aud
   if (audioB64) {
     userParts.push({
       text:
-        'Das ist die Sprachnachricht von ' +
-        name +
+        'Das ist die Sprachnachricht von ' + name +
         '. Transkribiere sie wortgetreu in "transcript" und antworte als Vision.' +
         (imageB64 ? ' Das Bild zeigt, was deine Kamera gerade sieht.' : ''),
     });
@@ -84,74 +277,43 @@ export async function askVision({ apiKey, model, name, facts, history, mood, aud
     ...history.map((h) => ({ role: h.role, parts: [{ text: h.text }] })),
     { role: 'user', parts: userParts },
   ];
+  const system = buildSystem({ name, facts, mood, lastChatAt, homeStop });
 
-  const body = {
-    systemInstruction: { parts: [{ text: buildSystem({ name, facts, mood }) }] },
-    contents,
-    generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA },
-  };
-
-  const url = BASE + encodeURIComponent(model) + ':generateContent';
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
+  const timer = setTimeout(() => controller.abort(), 90000);
+  let transcript = audioB64 ? '' : text || '';
 
   try {
-    let r = await call(url, apiKey, body, controller.signal);
+    for (let step = 0; step < 4; step++) {
+      const { json, model } = await generate({ apiKey, models, system, contents, signal: controller.signal });
+      onModel(model);
+      if (!transcript && json.transcript) transcript = json.transcript;
 
-    // Falls das Schema abgelehnt wird: ohne Schema nochmal versuchen
-    if (!r.ok && r.status === 400) {
-      const msg = JSON.stringify(r.data || '');
-      if (/schema|enum|response/i.test(msg)) {
-        const loose = {
-          ...body,
-          generationConfig: { responseMimeType: 'application/json' },
-          systemInstruction: {
-            parts: [
-              {
-                text:
-                  body.systemInstruction.parts[0].text +
-                  '\n\nAntworte AUSSCHLIESSLICH mit einem JSON-Objekt mit den Feldern transcript, reply, emotion, secondary_emotion, intensity, remember.',
-              },
-            ],
-          },
-        };
-        r = await call(url, apiKey, loose, controller.signal);
+      const wanted = json.tool && json.tool !== 'none' ? json.tool : null;
+      if (wanted && tools[wanted] && step < 3) {
+        let result;
+        try {
+          result = await tools[wanted](json.tool_args || {});
+        } catch (e) {
+          result = 'Fehler: ' + (e && e.message ? e.message : String(e));
+        }
+        contents.push({ role: 'model', parts: [{ text: JSON.stringify(json) }] });
+        contents.push({
+          role: 'user',
+          parts: [
+            {
+              text:
+                '[Ergebnis von ' + wanted + '] ' + result +
+                '\nFormuliere jetzt die gesprochene Antwort an ' + name +
+                ' auf Basis dieses Ergebnisses. Setze tool auf none. Bei einem Fehler erkläre ihn kurz und ehrlich.',
+            },
+          ],
+        });
+        continue;
       }
+      return normalize(json, transcript, model);
     }
-
-    if (!r.ok) {
-      const detail = r.data && r.data.error && r.data.error.message ? r.data.error.message : 'unbekannt';
-      if (r.status === 429) throw new Error('Gemini-Limit erreicht (429). Warte kurz oder wähle ein anderes Modell.');
-      if (r.status === 403 || r.status === 401) throw new Error('API-Key abgelehnt (' + r.status + '): ' + detail);
-      if (r.status === 404) throw new Error('Modell nicht gefunden: ' + model + '. Wähle ein anderes in den Einstellungen.');
-      throw new Error('Gemini-Fehler ' + r.status + ': ' + detail);
-    }
-
-    const data = r.data || {};
-    if (data.promptFeedback && data.promptFeedback.blockReason) {
-      throw new Error('Gemini hat die Anfrage blockiert: ' + data.promptFeedback.blockReason);
-    }
-    const parts =
-      (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
-    const raw = parts
-      .filter((p) => !p.thought && typeof p.text === 'string')
-      .map((p) => p.text)
-      .join('');
-    if (!raw) throw new Error('Gemini hat nichts geantwortet.');
-
-    const j = extractJson(raw);
-    const emotion = EMOTION_IDS.includes(j.emotion) ? j.emotion : 'neutral';
-    const secondary = EMOTION_IDS.includes(j.secondary_emotion) ? j.secondary_emotion : null;
-    const intensity = Math.max(0, Math.min(1, Number(j.intensity) || 0.6));
-
-    return {
-      transcript: String(j.transcript || text || '').trim(),
-      reply: String(j.reply || '').trim(),
-      emotion,
-      secondary,
-      intensity,
-      remember: String(j.remember || '').trim(),
-    };
+    throw new Error('Zu viele Werkzeug-Schritte hintereinander.');
   } catch (err) {
     if (err && err.name === 'AbortError') throw new Error('Zeitüberschreitung. Prüfe deine Verbindung.');
     throw err;

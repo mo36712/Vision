@@ -52,13 +52,38 @@ function encodeWav(samples, rate) {
   return new Uint8Array(buffer);
 }
 
+// Ein gemeinsamer AudioContext, der beim ersten Tippen freigeschaltet wird.
+// So darf Vision das Mikrofon später auch von selbst öffnen (z. B. nach einer Rückfrage).
+let sharedCtx = null;
+
+export function unlockAudio() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!sharedCtx) sharedCtx = new AC();
+    if (sharedCtx.state === 'suspended') sharedCtx.resume().catch(() => {});
+  } catch {
+    // egal
+  }
+}
+
+async function getRunningContext() {
+  unlockAudio();
+  if (sharedCtx && sharedCtx.state !== 'running') {
+    await Promise.race([sharedCtx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  }
+  return sharedCtx;
+}
+
 export class Recorder {
-  constructor({ onLevel, onAutoStop, maxMs = 30000, silenceMs = 1300, noSpeechMs = 7000 } = {}) {
+  // silenceMs: so lange darf es still sein, bevor Vision denkt, du bist fertig
+  constructor({ onLevel, onAutoStop, maxMs = 120000, silenceMs = 2400, noSpeechMs = 7000, auto = false } = {}) {
     this.onLevel = onLevel || (() => {});
     this.onAutoStop = onAutoStop || (() => {});
     this.maxMs = maxMs;
     this.silenceMs = silenceMs;
     this.noSpeechMs = noSpeechMs;
+    this.auto = auto;
     this.chunks = [];
     this.active = false;
   }
@@ -67,9 +92,8 @@ export class Recorder {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
     });
-    const AC = window.AudioContext || window.webkitAudioContext;
-    this.ctx = new AC();
-    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    this.ctx = await getRunningContext();
+    if (!this.ctx) throw new Error('Audio ist auf diesem Gerät nicht verfügbar.');
 
     this.src = this.ctx.createMediaStreamSource(this.stream);
     this.proc = this.ctx.createScriptProcessor(4096, 1, 1);
@@ -83,9 +107,8 @@ export class Recorder {
     this.startedAt = performance.now();
     this.lastVoice = this.startedAt;
     this.heard = false;
-    this.floorSum = 0;
-    this.floorN = 0;
-    this.threshold = 0.02;
+    this.floor = null; // Grundrauschen: folgt den leisesten Stellen, steigt nur sehr langsam
+    this.smooth = 0;
     this.fired = false;
     this.active = true;
 
@@ -97,19 +120,17 @@ export class Recorder {
       let sum = 0;
       for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
       const rms = Math.sqrt(sum / input.length);
-      this.onLevel(Math.min(1, rms * 9));
+      this.smooth = this.smooth * 0.6 + rms * 0.4;
+      this.onLevel(Math.min(1, this.smooth * 9));
+
+      if (this.floor === null) this.floor = rms;
+      if (rms < this.floor) this.floor = this.floor * 0.5 + rms * 0.5;
+      else this.floor += (rms - this.floor) * 0.0006;
+      this.floor = Math.max(0.0015, this.floor);
+      const threshold = Math.max(0.01, this.floor * 2.8);
 
       const now = performance.now();
-      // Die ersten ~0,5 s messen den Grundlärm
-      if (this.floorN < 6) {
-        this.floorSum += rms;
-        this.floorN++;
-        if (this.floorN === 6) {
-          this.threshold = Math.max(0.015, (this.floorSum / 6) * 3.5);
-        }
-        return;
-      }
-      if (rms > this.threshold) {
+      if (this.smooth > threshold) {
         this.heard = true;
         this.lastVoice = now;
       }
@@ -130,22 +151,15 @@ export class Recorder {
   async stop() {
     this.active = false;
     try {
-      this.proc && (this.proc.onaudioprocess = null);
-      this.src && this.src.disconnect();
-      this.proc && this.proc.disconnect();
-      this.mute && this.mute.disconnect();
+      if (this.proc) this.proc.onaudioprocess = null;
+      if (this.src) this.src.disconnect();
+      if (this.proc) this.proc.disconnect();
+      if (this.mute) this.mute.disconnect();
     } catch {
       // egal
     }
     const rate = this.ctx ? this.ctx.sampleRate : 48000;
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
-    if (this.ctx) {
-      try {
-        await this.ctx.close();
-      } catch {
-        // egal
-      }
-    }
 
     let total = 0;
     for (const c of this.chunks) total += c.length;
