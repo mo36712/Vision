@@ -835,3 +835,15 @@ button {
     transform: none;
   }
 }
+
+.selfbox {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(0, 0, 0, 0.22);
+  border-radius: 14px;
+  padding: 11px 13px;
+  -webkit-user-select: text;
+  user-select: text;
+}

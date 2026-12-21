@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { VisionCore } from './core/VisionCore.js';
 import { EMOTIONS, EMOTION_IDS, emotionCss, emotionVoice } from './core/emotions.js';
-import { askVision, quotaStatus, clearQuota } from './lib/gemini.js';
+import { askVision, quotaStatus, clearQuota, consolidateSelf } from './lib/gemini.js';
 import { Recorder, unlockAudio } from './lib/audio.js';
 import { speak, stopSpeaking, unlock, onVoicesChanged } from './lib/speech.js';
 import { startCamera, stopCamera, grabFrame } from './lib/camera.js';
@@ -118,6 +118,8 @@ function Settings({
   notifState,
   pending,
   onAskNotify,
+  selfInfo,
+  onResetSelf,
 }) {
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
   const [modelText, setModelText] = useState(settings.models.join('\n'));
@@ -337,6 +339,26 @@ function Settings({
 
         <div className="group">
           <div className="field">
+            <span>Entwicklung</span>
+            <p className="selfbox">
+              {selfInfo.image
+                ? selfInfo.image
+                : selfInfo.pending.length
+                  ? 'Vision sammelt erste Erkenntnisse über sich. Das Selbstbild entsteht nach etwa zehn davon.'
+                  : 'Vision steht am Anfang. Mit jedem Gespräch lernt er dazu.'}
+            </p>
+            {selfInfo.pending.length > 0 && (
+              <small>Jüngste Erkenntnis: {selfInfo.pending[selfInfo.pending.length - 1]}</small>
+            )}
+            <small>{selfInfo.total || 0} Erkenntnisse bisher. Sein Kern aus Ehrlichkeit und eigenem Urteil bleibt immer gleich.</small>
+            <button className="chip wide danger" onClick={onResetSelf}>
+              Entwicklung zurücksetzen
+            </button>
+          </div>
+        </div>
+
+        <div className="group">
+          <div className="field">
             <span>Emotionen ansehen</span>
             <div className="chips">
               {EMOTION_IDS.map((id) => (
@@ -406,6 +428,9 @@ export default function App() {
   const lastChatRef = useRef(load('lastChatAt', 0));
   const progressRef = useRef(Infinity);
   const handledRef = useRef(new Set());
+  const consolidatingRef = useRef(false);
+  const selfRef = useRef(load('self', { image: '', pending: [], total: 0 }));
+  const [selfInfo, setSelfInfo] = useState(() => selfRef.current);
 
   settingsRef.current = settings;
 
@@ -600,6 +625,33 @@ export default function App() {
     }
   };
 
+  // Vision wächst: kleine Erkenntnisse sammeln, alle zehn zu einem Selbstbild verdichten
+  const growSelf = (note) => {
+    const cur = selfRef.current;
+    const next = { ...cur, pending: [...cur.pending, note].slice(-30), total: (cur.total || 0) + 1 };
+    selfRef.current = next;
+    save('self', next);
+    setSelfInfo(next);
+    if (next.pending.length >= 10 && !consolidatingRef.current) {
+      consolidatingRef.current = true;
+      const s = settingsRef.current;
+      const batch = next.pending.slice();
+      consolidateSelf({ apiKey: s.apiKey, models: s.models, name: s.name || 'Mohamed', image: next.image, notes: batch })
+        .then((image) => {
+          if (!image) return;
+          const now = selfRef.current;
+          const merged = { ...now, image, pending: now.pending.slice(batch.length) };
+          selfRef.current = merged;
+          save('self', merged);
+          setSelfInfo(merged);
+        })
+        .catch(() => {})
+        .finally(() => {
+          consolidatingRef.current = false;
+        });
+    }
+  };
+
   const converse = async ({ audioB64, text }) => {
     setPhaseBoth('thinking');
     setError('');
@@ -618,6 +670,7 @@ export default function App() {
         lastChatAt: lastChatRef.current,
         homeStop: s.homeStop || 'Hausenring',
         search: s.webSearch !== false,
+        self: selfRef.current,
         audioB64,
         imageB64,
         text,
@@ -639,6 +692,8 @@ export default function App() {
         save('facts', factsRef.current);
         setFactsCount(factsRef.current.length);
       }
+
+      if (r.growth) growSelf(r.growth);
 
       moodRef.current = { emotion: r.emotion, intensity: r.intensity };
       setHeard(r.transcript);
@@ -817,6 +872,13 @@ export default function App() {
     setHeard('');
   };
 
+  const resetSelf = () => {
+    const empty = { image: '', pending: [], total: 0 };
+    selfRef.current = empty;
+    save('self', empty);
+    setSelfInfo(empty);
+  };
+
   const clearFacts = () => {
     factsRef.current = [];
     remove('facts');
@@ -936,6 +998,8 @@ export default function App() {
           notifState={notifState}
           pending={pending}
           onAskNotify={askNotify}
+          selfInfo={selfInfo}
+          onResetSelf={resetSelf}
         />
       )}
     </div>

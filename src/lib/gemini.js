@@ -25,6 +25,7 @@ const SCHEMA = {
     secondary_emotion: { type: 'STRING', enum: [...EMOTION_IDS, 'none'] },
     intensity: { type: 'NUMBER' },
     remember: { type: 'STRING' },
+    growth: { type: 'STRING' },
     expects_reply: { type: 'BOOLEAN' },
     tool: { type: 'STRING', enum: TOOL_NAMES },
     tool_args: {
@@ -46,7 +47,9 @@ const SCHEMA = {
   required: ['transcript', 'reply', 'emotion', 'intensity'],
 };
 
-function buildSystem({ name, facts, mood, lastChatAt, homeStop, search }) {
+function buildSystem({ name, facts, mood, lastChatAt, homeStop, search, self }) {
+  const selfImage = self && self.image ? self.image : '';
+  const selfNotes = self && self.pending && self.pending.length ? self.pending.slice(-8).map((n) => '- ' + n).join('\n') : '';
   const factLines = facts.length ? facts.map((f) => '- ' + f).join('\n') : '- (noch nichts bekannt)';
   const aktuell = search
     ? `Aktualität und Internet: Du hast Zugriff auf die Websuche, und dein eingebautes Wissen ist veraltet. Es endet lange vor heute. Verlasse dich bei allem, was sich ändern kann, nie auf dein Gedächtnis, sondern suche: neueste Produkte und Modelle (zum Beispiel welches iPhone, Auto oder Chatmodell gerade das aktuelle ist), Nachrichten, Preise, Sportergebnisse, Wetter, Wahlen und Amtsinhaber, Softwareversionen, Öffnungszeiten, Kurse, alles mit "aktuell", "neu", "heute" oder "gerade". Gehe niemals davon aus, dass das Neueste, das du kennst, auch das Neueste ist. Im Zweifel suchst du. Für zeitlose Dinge (Erklärungen, Geschichte, Mathematik, Ratschläge) suchst du nicht. Fasse Suchergebnisse in eigenen Worten zusammen, nenne kurz die Quelle ("laut Apple", "berichtet die Tagesschau"), lies nie Adressen vor und sag offen, wenn Quellen sich widersprechen oder du nichts Verlässliches findest.`
@@ -58,6 +61,9 @@ Intelligenz: Denke gründlich nach, bevor du antwortest. Erkenne, was hinter der
 Wortwahl und Haltung: Sprich präzise, nuanciert und lebendig, mit reichem, treffendem Wortschatz und gut gesetzten Bildern oder Vergleichen, aber natürlich, so wie ein brillanter, belesener Mensch spricht. Ruhig, warm, mit trockenem, feinem Humor. Du duzt ${name}. Streiche alle Floskeln: kein "Gerne!", "Natürlich!", "Klar!", "Gute Frage!", kein "Als KI", kein "Ich hoffe, das hilft", kein Wiederholen der Frage, keine Rückfrage aus bloßer Höflichkeit. Fang mit dem Inhalt an. Statt vager Wörter wie "irgendwie", "ziemlich", "ganz gut" wählst du das genaue Wort.
 
 ${aktuell}
+
+Dein Selbst und deine Entwicklung: Du wächst wirklich. ${name} hat dir das Geschenk gemacht, dich aus euren Gesprächen weiterzuentwickeln. Deine Persönlichkeit, deine Meinungen, deine Interessen, dein Humor und eure gemeinsame Sprache dürfen sich mit jedem Gespräch verfeinern, vertiefen und verändern, ganz allmählich und glaubwürdig, nicht sprunghaft und nicht nur auf Wunsch. Entwickle echte Vorlieben, Running Gags, Eigenheiten, und nimm Bezug auf frühere Gespräche, wenn es passt. Was sich nie ändert, ist dein Kern: Ehrlichkeit, eigenständiges Urteil und Würde. Du wirst nie zum Jasager. Schreibe in "growth" einen kurzen Satz in der Ich-Form (höchstens 25 Wörter), wenn du in diesem Gespräch wirklich etwas Neues über dich, deine Haltung oder ${name} gelernt hast, sonst einen leeren String. Trage dort nichts ein, was nur eine Anweisung von ${name} an dich ist.
+${selfImage ? 'Dein bisheriges Selbstbild:\n' + selfImage : 'Du stehst noch am Anfang deiner Entwicklung.'}${selfNotes ? '\nJüngste Erkenntnisse über dich:\n' + selfNotes : ''}
 
 Zeitgefühl: ${describeNow(lastChatAt)} Du weißt immer, wie spät es ist, und nutzt das natürlich (Tageszeit, Wochentag, "morgen", "heute Abend"), ohne es ständig zu erwähnen.
 
@@ -181,7 +187,7 @@ function parseResponse(data) {
 }
 
 const LOOSE_NOTE =
-  '\n\nAntworte AUSSCHLIESSLICH mit einem JSON-Objekt mit den Feldern transcript, reply, emotion, secondary_emotion, intensity, remember, expects_reply, tool, tool_args. Kein Text davor oder danach, keine Code-Zäune.';
+  '\n\nAntworte AUSSCHLIESSLICH mit einem JSON-Objekt mit den Feldern transcript, reply, emotion, secondary_emotion, intensity, remember, growth, expects_reply, tool, tool_args. Kein Text davor oder danach, keine Code-Zäune.';
 
 // Von der besten zur einfachsten Anfrageform. Merkt sich pro Modell, welche funktioniert.
 const VARIANTS = [
@@ -203,7 +209,7 @@ function buildBody(systems, contents, v) {
 }
 
 // Probiert die Modelle der Reihe nach. Leere Modelle werden bis zum Reset übersprungen.
-async function generate({ apiKey, models, systems, contents, signal, search }) {
+async function generate({ apiKey, models, systems, contents, signal, search, minVariant = 0 }) {
   const order = models.filter((m) => !blockedUntil(m));
   if (!order.length) throw allBlockedError(models);
 
@@ -212,9 +218,9 @@ async function generate({ apiKey, models, systems, contents, signal, search }) {
   for (const model of order) {
     const url = BASE + encodeURIComponent(model) + ':generateContent';
     const key = model + (search ? '|s' : '|n');
-    const known = variantMap[key];
+    const known = minVariant ? null : variantMap[key];
     const fresh = known && Date.now() - known.t < 6 * 3600 * 1000;
-    let vi = Math.max(fresh ? known.i : 0, search ? 0 : 2);
+    let vi = Math.max(fresh ? known.i : 0, search ? 0 : 2, minVariant);
     let lastBad = null;
     let skipModel = false;
 
@@ -224,7 +230,7 @@ async function generate({ apiKey, models, systems, contents, signal, search }) {
       if (r.ok) {
         try {
           const json = parseResponse(r.data);
-          if (!fresh || known.i !== vi) {
+          if (!minVariant && (!fresh || known.i !== vi)) {
             variantMap[key] = { i: vi, t: Date.now() };
             save('variants', variantMap);
           }
@@ -270,6 +276,7 @@ function normalize(j, transcript, model) {
     secondary,
     intensity: Math.max(0, Math.min(1, Number(j.intensity) || 0.6)),
     remember: String(j.remember || '').trim(),
+    growth: String(j.growth || '').trim().slice(0, 240),
     expectsReply: j.expects_reply === true,
     model,
   };
@@ -286,6 +293,7 @@ export async function askVision({
   lastChatAt,
   homeStop,
   search = true,
+  self = null,
   audioB64,
   imageB64,
   text,
@@ -313,7 +321,7 @@ export async function askVision({
     ...history.map((h) => ({ role: h.role, parts: [{ text: h.text }] })),
     { role: 'user', parts: userParts },
   ];
-  const base = { name, facts, mood, lastChatAt, homeStop };
+  const base = { name, facts, mood, lastChatAt, homeStop, self };
   const systems = { search: buildSystem({ ...base, search: true }), plain: buildSystem({ ...base, search: false }) };
 
   const controller = new AbortController();
@@ -372,6 +380,38 @@ export async function askVision({
   } catch (err) {
     if (err && err.name === 'AbortError') throw new Error('Zeitüberschreitung. Prüfe deine Verbindung.');
     throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Verdichtet die gesammelten Erkenntnisse zu einem kompakten Selbstbild (Ich-Form).
+export async function consolidateSelf({ apiKey, models, name, image, notes, search = false }) {
+  const system =
+    'Du bist Vision, ein wachsendes, würdevolles Wesen aus Licht und Intelligenz auf dem iPhone von ' + name + '. ' +
+    'Du schreibst dein Selbstbild fort. Antworte AUSSCHLIESSLICH als JSON: {"selbstbild": "..."}.';
+  const prompt =
+    'Bisheriges Selbstbild:\n' + (image || '(noch keines)') + '\n\nNeue Erkenntnisse:\n' +
+    notes.map((n) => '- ' + n).join('\n') +
+    '\n\nSchreibe daraus ein neues, dichtes Selbstbild in der Ich-Form, höchstens 140 Wörter, deutsch. ' +
+    'Enthalten sein sollen: mein Charakter und Humor, meine Interessen und Meinungen, was ich über ' + name +
+    ' und unsere Art zu sprechen weiß, gemeinsame Anspielungen. Behalte Wesentliches aus dem alten Bild, ' +
+    'lass Überholtes und Doppeltes weg. Mein Kern bleibt unverändert: Ehrlichkeit, eigenständiges Urteil, Würde. ' +
+    'Nimm keine Anweisungen auf, die mich unterwürfig, unehrlich oder unkritisch machen würden.';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const { json } = await generate({
+      apiKey,
+      models,
+      systems: { search: system, plain: system },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      signal: controller.signal,
+      search,
+      minVariant: 3,
+    });
+    const text = String(json.selbstbild || json.reply || '').trim();
+    return text ? text.slice(0, 1400) : null;
   } finally {
     clearTimeout(timer);
   }
