@@ -12,11 +12,14 @@ export const hex = (h) => {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 };
 
+// spark = Funkeln, belt = Sichtbarkeit des Lichtstaub-Rings; beides leitet sich aus der Stimmung ab
 const mkEmotion = (label, a, b, p, voice) => ({
   label,
   css: a,
   a: hex(a),
   b: hex(b),
+  spark: clamp(0.1 + (p.bright - 0.6) * 0.9 + p.jitter * 0.25, 0.1, 1.2),
+  belt: clamp(0.25 + p.rays * 0.7 + (p.rise - 0.2) * 0.4, 0.2, 1.1),
   ...p,
   voice,
 });
@@ -62,7 +65,7 @@ export const EMOTIONS = {
 
 export const EMOTION_IDS = Object.keys(EMOTIONS);
 
-export const NUM_KEYS = ['pulse', 'turb', 'swirl', 'spread', 'rise', 'gravity', 'jitter', 'bright', 'rays'];
+export const NUM_KEYS = ['pulse', 'turb', 'swirl', 'spread', 'rise', 'gravity', 'jitter', 'bright', 'rays', 'spark', 'belt'];
 
 const mixCol = (c1, c2, t) => [lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t)];
 

@@ -33,7 +33,7 @@ function makeProgram(gl, vs, fs) {
 const clone = (o) => ({ ...o, a: [...o.a], b: [...o.b] });
 
 export class VisionCore {
-  constructor(canvas, { particles = 3200 } = {}) {
+  constructor(canvas, { particles = 4800 } = {}) {
     this.canvas = canvas;
     this.particleCount = particles;
 
@@ -287,6 +287,9 @@ export class VisionCore {
       gl.uniform1f(u.uListen, this.stateMix.listen);
       gl.uniform1f(u.uSpeak, this.stateMix.speak);
       gl.uniform1f(u.uBurst, this.burst);
+      gl.uniform1f(u.uSpark, this.cur.spark);
+      gl.uniform1f(u.uBelt, this.cur.belt);
+      gl.uniform1f(u.uIntro, this.intro);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(this.orbPosLoc);
     }
@@ -312,6 +315,9 @@ export class VisionCore {
       gl.uniform1f(u.uBright, this.cur.bright * introBright);
       gl.uniform1f(u.uAmp, this.amp);
       gl.uniform1f(u.uDpr, this.dpr);
+      gl.uniform1f(u.uSpark, this.cur.spark);
+      gl.uniform1f(u.uBelt, this.cur.belt);
+      gl.uniform1f(u.uIntro, this.intro);
       gl.uniform3fv(u.uColA, this.cur.a);
       gl.uniform3fv(u.uColB, this.cur.b);
       gl.drawArrays(gl.POINTS, 0, this.particleCount);
