@@ -286,6 +286,31 @@ function Settings({
 
         <div className="group">
           <div className="field">
+            <span>Denktiefe</span>
+            <div className="row3">
+              {[
+                ['fast', 'Schnell'],
+                ['balanced', 'Ausgewogen'],
+                ['deep', 'Tief'],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  className={'chip wide' + ((settings.speed || 'fast') === id ? ' sel' : '')}
+                  onClick={() => set('speed', id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <small>
+              Je tiefer Vision nachdenkt, desto klüger und länger dauert die Antwort. Schnell ist für Gespräche gedacht,
+              Tief für knifflige Fragen. Die Websuche macht Antworten zusätzlich langsamer.
+            </small>
+          </div>
+        </div>
+
+        <div className="group">
+          <div className="field">
             <span>Internet</span>
             <button
               className={'chip wide' + (settings.webSearch ? ' sel' : '')}
@@ -670,6 +695,7 @@ export default function App() {
         lastChatAt: lastChatRef.current,
         homeStop: s.homeStop || 'Hausenring',
         search: s.webSearch !== false,
+        speed: s.speed || 'fast',
         self: selfRef.current,
         audioB64,
         imageB64,

@@ -46,6 +46,7 @@ export const DEFAULT_SETTINGS = {
   speak: true,
   conversation: false,
   webSearch: true,
+  speed: 'fast',
   homeStop: 'Hausenring',
   homeStopId: 'de:08111:2619',
 };

@@ -126,7 +126,7 @@ function classify(status, data) {
   }
   if (status === 404) return { kind: 'missing' };
   if (status >= 500) return { kind: 'busy' };
-  if (status === 400) return { kind: 'bad', status, msg };
+  if (status === 400) return { kind: 'bad', status, msg, details };
   return { kind: 'fatal', status, msg };
 }
 
@@ -197,23 +197,34 @@ const VARIANTS = [
   { search: false, schema: false },
 ];
 
-function buildBody(systems, contents, v) {
+// Denktiefe: weniger Nachdenken heißt deutlich schnellere Antworten
+const THINK_LEVEL = { fast: 'low', balanced: 'medium', deep: 'high' };
+
+function buildBody(systems, contents, v, think) {
   const system = v.search ? systems.search : systems.plain;
   const body = {
     systemInstruction: { parts: [{ text: v.schema ? system : system + LOOSE_NOTE }] },
     contents,
   };
   if (v.search) body.tools = [{ google_search: {} }];
-  if (v.schema) body.generationConfig = { responseMimeType: 'application/json', responseSchema: SCHEMA };
+  const gc = {};
+  if (v.schema) {
+    gc.responseMimeType = 'application/json';
+    gc.responseSchema = SCHEMA;
+  }
+  if (think) gc.thinkingConfig = { thinkingLevel: think };
+  if (Object.keys(gc).length) body.generationConfig = gc;
   return body;
 }
 
 // Probiert die Modelle der Reihe nach. Leere Modelle werden bis zum Reset übersprungen.
-async function generate({ apiKey, models, systems, contents, signal, search, minVariant = 0 }) {
+async function generate({ apiKey, models, systems, contents, signal, search, minVariant = 0, speed = 'fast' }) {
   const order = models.filter((m) => !blockedUntil(m));
   if (!order.length) throw allBlockedError(models);
 
   const variantMap = load('variants', {});
+  const noThink = load('nothink', {});
+  const level = THINK_LEVEL[speed] || 'low';
 
   for (const model of order) {
     const url = BASE + encodeURIComponent(model) + ':generateContent';
@@ -226,7 +237,10 @@ async function generate({ apiKey, models, systems, contents, signal, search, min
 
     for (; vi < VARIANTS.length && !skipModel; vi++) {
       const v = VARIANTS[vi];
-      const r = await call(url, apiKey, buildBody(systems, contents, v), signal);
+      // Ist die Suche für dieses Modell heute leer, geht es ohne Suche weiter
+      if (v.search && blockedUntil(model + '|search')) continue;
+      const think = noThink[model] ? null : level;
+      const r = await call(url, apiKey, buildBody(systems, contents, v, think), signal);
       if (r.ok) {
         try {
           const json = parseResponse(r.data);
@@ -242,9 +256,17 @@ async function generate({ apiKey, models, systems, contents, signal, search, min
         }
       }
       const c = classify(r.status, r.data);
-      if (c.kind === 'quota') {
+      if (c.kind === 'quota' && v.search) {
+        // Suche-Kontingent leer: nur die Suche sperren, das Modell selbst nicht
+        block(model + '|search', c.until);
+      } else if (c.kind === 'quota') {
         block(model, c.until);
         skipModel = true;
+      } else if (c.kind === 'bad' && think && /think/i.test(c.details || c.msg || '')) {
+        // Dieses Modell kennt die Denktiefe nicht: ohne sie noch einmal dieselbe Form versuchen
+        noThink[model] = true;
+        save('nothink', noThink);
+        vi--;
       } else if (c.kind === 'missing') {
         block(model, Date.now() + 24 * 3600 * 1000);
         skipModel = true;
@@ -293,6 +315,7 @@ export async function askVision({
   lastChatAt,
   homeStop,
   search = true,
+  speed = 'fast',
   self = null,
   audioB64,
   imageB64,
@@ -332,7 +355,7 @@ export async function askVision({
 
   try {
     for (let step = 0; step < 4; step++) {
-      const { json, model } = await generate({ apiKey, models, systems, contents, signal: controller.signal, search });
+      const { json, model } = await generate({ apiKey, models, systems, contents, signal: controller.signal, search, speed });
       onModel(model);
       if (!transcript && json.transcript) transcript = json.transcript;
 
@@ -409,6 +432,7 @@ export async function consolidateSelf({ apiKey, models, name, image, notes, sear
       signal: controller.signal,
       search,
       minVariant: 3,
+      speed: 'fast',
     });
     const text = String(json.selbstbild || json.reply || '').trim();
     return text ? text.slice(0, 1400) : null;

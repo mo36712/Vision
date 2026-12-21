@@ -847,3 +847,14 @@ button {
   -webkit-user-select: text;
   user-select: text;
 }
+
+.row3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.row3 .chip {
+  padding: 9px 4px;
+  font-size: 13.5px;
+}
