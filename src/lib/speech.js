@@ -69,7 +69,7 @@ function prepare(text) {
   return text.replace(/\bVISION\b/g, 'Vision');
 }
 
-function splitSentences(text) {
+export function splitSentences(text) {
   const re = /[^.!?…\n]+[.!?…]*\s*/g;
   const out = [];
   let m;

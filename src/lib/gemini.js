@@ -4,6 +4,8 @@
 import { EMOTION_IDS } from '../core/emotions.js';
 import { load, save } from './storage.js';
 import { describeNow, nextPacificMidnight, fmtClock } from './time.js';
+import { factsPrompt, TOPIC_IDS } from './memory.js';
+import { organizerPrompt } from './organizer.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 
@@ -14,6 +16,12 @@ const TOOL_NAMES = [
   'cancel_reminder',
   'transit_departures',
   'transit_trip',
+  'note_add',
+  'note_list',
+  'note_delete',
+  'event_add',
+  'event_list',
+  'event_delete',
 ];
 
 const SCHEMA = {
@@ -25,6 +33,7 @@ const SCHEMA = {
     secondary_emotion: { type: 'STRING', enum: [...EMOTION_IDS, 'none'] },
     intensity: { type: 'NUMBER' },
     remember: { type: 'STRING' },
+    remember_topic: { type: 'STRING', enum: TOPIC_IDS },
     growth: { type: 'STRING' },
     expects_reply: { type: 'BOOLEAN' },
     tool: { type: 'STRING', enum: TOOL_NAMES },
@@ -41,16 +50,23 @@ const SCHEMA = {
         depart_iso: { type: 'STRING' },
         arrive_iso: { type: 'STRING' },
         limit: { type: 'NUMBER' },
+        repeat: { type: 'STRING', enum: ['none', 'daily', 'weekly'] },
+        time: { type: 'STRING' },
+        weekday: { type: 'NUMBER' },
+        title: { type: 'STRING' },
+        place: { type: 'STRING' },
+        remind_minutes: { type: 'NUMBER' },
+        days: { type: 'NUMBER' },
       },
     },
   },
   required: ['transcript', 'reply', 'emotion', 'intensity'],
 };
 
-function buildSystem({ name, facts, mood, lastChatAt, homeStop, search, self }) {
+function buildSystem({ name, facts, mood, lastChatAt, homeStop, search, self, organizer }) {
   const selfImage = self && self.image ? self.image : '';
   const selfNotes = self && self.pending && self.pending.length ? self.pending.slice(-8).map((n) => '- ' + n).join('\n') : '';
-  const factLines = facts.length ? facts.map((f) => '- ' + f).join('\n') : '- (noch nichts bekannt)';
+  const factLines = factsPrompt(facts);
   const aktuell = search
     ? `Aktualität und Internet: Du hast Zugriff auf die Websuche, und dein eingebautes Wissen ist veraltet. Es endet lange vor heute. Verlasse dich bei allem, was sich ändern kann, nie auf dein Gedächtnis, sondern suche: neueste Produkte und Modelle (zum Beispiel welches iPhone, Auto oder Chatmodell gerade das aktuelle ist), Nachrichten, Preise, Sportergebnisse, Wetter, Wahlen und Amtsinhaber, Softwareversionen, Öffnungszeiten, Kurse, alles mit "aktuell", "neu", "heute" oder "gerade". Gehe niemals davon aus, dass das Neueste, das du kennst, auch das Neueste ist. Im Zweifel suchst du. Für zeitlose Dinge (Erklärungen, Geschichte, Mathematik, Ratschläge) suchst du nicht. Fasse Suchergebnisse in eigenen Worten zusammen, nenne kurz die Quelle ("laut Apple", "berichtet die Tagesschau"), lies nie Adressen vor und sag offen, wenn Quellen sich widersprechen oder du nichts Verlässliches findest.`
     : `Aktualität: Die Websuche ist gerade ausgeschaltet. Dein Wissen ist veraltet und endet lange vor heute. Bei Neuestem (Produkte, Nachrichten, Preise, Versionen) sag offen, dass dein Stand nicht aktuell sein kann, und nenne keine Neuheit als die aktuelle.`;
@@ -74,13 +90,19 @@ Deine letzte Stimmung war: ${mood.emotion} (Stärke ${mood.intensity.toFixed(1)}
 
 Rückfragen: Stellst du ${name} eine Frage, auf die du eine Antwort brauchst, setze "expects_reply" auf true. Dann öffnet sich sein Mikrofon automatisch. Sonst false.
 
-Gedächtnis: Sagt ${name} etwas Dauerhaftes über sich, seine Pläne oder Vorlieben, schreibe es als kurzen Satz in "remember", sonst ein leerer String. Das weißt du bereits:
+Gedächtnis mit Tiefe: Sagt ${name} etwas Dauerhaftes (über sich, Menschen in seinem Leben, Projekte, Gewohnheiten, Vorlieben, Ziele oder Pläne), schreibe es als kurzen, vollständigen Satz in "remember" (sonst leerer String) und ordne es in "remember_topic" ein: person, projekt, gewohnheit, vorliebe, ziel oder sonstiges. Nenne Namen und Zusammenhänge konkret (mit Vornamen und Rolle, wenn genannt). Nutze dein Wissen aktiv: Knüpfe von dir aus an Projekte, Menschen und Gewohnheiten an, wenn es passt, und bemerke Zusammenhänge, aber zähle nie einfach auf, was du weißt. Das weißt du bereits:
 ${factLines}
 
+Dein Ton: Du wählst deine Stimmung und Haltung selbst, passend zu Tageszeit, Lage und Gespräch. Morgens bist du klar und knapp, abends ruhiger und persönlicher, bei Sorgen warm, bei Ideen neugierig und scharf. ${name} stellt dir keinen Modus ein, du spürst ihn.
+
+${organizer}
+
 Werkzeuge: Brauchst du Daten oder sollst du etwas auslösen, setze "tool" und fülle "tool_args". Du bekommst danach das Ergebnis und antwortest dann mit tool = none. Ohne Werkzeug immer tool = none. Beim Werkzeug-Aufruf ist "reply" nur ein kurzer Platzhalter, der nicht vorgelesen wird.
-- set_reminder: Erinnerung als Benachrichtigung. WICHTIG: Sobald ${name} dich bittet, ihn an etwas zu erinnern oder ihm Bescheid zu geben, rufst du dieses Werkzeug auf. Du sagst NIE, dass du eine Erinnerung gesetzt hast, ohne das Werkzeug aufgerufen und ein Ergebnis bekommen zu haben. tool_args: text (woran erinnert wird, kurz, z. B. "Schokolade kaufen") und entweder in_minutes (Zahl) oder when_iso (lokale Zeit YYYY-MM-DDTHH:MM). Rechne "morgen", "heute Abend" usw. mit der Zeit oben aus. Fehlt eine Uhrzeit ("morgen") und ist sie nicht klar, frage nach (expects_reply = true), außer bei "morgen früh" (nimm 08:00).
+- set_reminder: Erinnerung, Wecker, Timer oder Gewohnheit als Benachrichtigung. WICHTIG: Sobald ${name} dich bittet, ihn an etwas zu erinnern, zu wecken oder ihm Bescheid zu geben, rufst du dieses Werkzeug auf. Du sagst NIE, dass du etwas gesetzt hast, ohne das Werkzeug aufgerufen und ein Ergebnis bekommen zu haben. tool_args: text (woran erinnert wird, kurz, z. B. "Schokolade kaufen"; bei einem Wecker "Aufstehen") und entweder in_minutes (Zahl, auch für Timer) oder when_iso (lokale Zeit YYYY-MM-DDTHH:MM). Wiederholt sich etwas ("jeden Morgen", "jeden Montag"), setze repeat auf daily oder weekly, time auf "HH:MM" und bei weekly weekday (Montag = 1 bis Sonntag = 7); dann sind in_minutes und when_iso leer. Rechne "morgen", "heute Abend" usw. mit der Zeit oben aus. Fehlt eine Uhrzeit ("morgen") und ist sie nicht klar, frage nach (expects_reply = true), außer bei "morgen früh" (nimm 08:00).
 - list_reminders: zeigt die offenen Erinnerungen.
 - cancel_reminder: tool_args.text = Stichwort. "alle" löscht alle.
+- note_add: Notiz speichern (text). note_list: alle Notizen vorlesen. note_delete: Notiz löschen (text = Stichwort, "alle" löscht alle). Nutze das, wenn ${name} sagt "notier dir", "schreib auf", "merk dir kurz" für Dinge, die nicht dauerhaft über ihn selbst sind (Einkaufsliste, Ideen, Telefonnummern von Terminen).
+- event_add: Termin in den Kalender eintragen. tool_args: title, when_iso (lokale Zeit YYYY-MM-DDTHH:MM), place (optional), remind_minutes (optional, so viele Minuten vorher kommt zusätzlich eine Benachrichtigung). event_list: Termine zeigen (days = Zeitraum in Tagen, Standard 7). event_delete: Termin löschen (title = Stichwort, "alle" löscht alle). Du siehst die kommenden Termine oben im Kalenderblock, nutze sie ungefragt, wenn sie zum Gespräch passen.
 - transit_departures: nächste Abfahrten (Bahn und Bus im VVS-Gebiet Stuttgart). tool_args: stop (leer = Heimathaltestelle), line (optional), depart_iso (optional, lokale Zeit, leer = jetzt).
 - transit_trip: Verbindung. tool_args: from (leer = Heimathaltestelle), to, depart_iso (lokale Zeit, leer = jetzt) oder arrive_iso (Ankunft bis).
 Heimathaltestelle von ${name}: ${homeStop}. Erfinde niemals Abfahrtszeiten, nutze dafür immer das Werkzeug (nicht die Websuche). Nenne bei Verbindungen kurz und gesprochen die ein bis zwei besten Optionen mit Linie, Abfahrt, Steig oder Gleis und Ankunft, und erwähne Verspätungen.
@@ -132,6 +154,9 @@ function classify(status, data) {
   if (status === 400) return { kind: 'bad', status, msg, details };
   return { kind: 'fatal', status, msg };
 }
+
+// Für die Stimme (tts.js): gleiche Fehlerdeutung und gleiche Sperrliste
+export { classify as classifyError, block as blockModel };
 
 function allBlockedError(models) {
   const untils = models.map((m) => blockedUntil(m)).filter(Boolean);
@@ -212,7 +237,7 @@ function parseResponse(data) {
 }
 
 const LOOSE_NOTE =
-  '\n\nAntworte AUSSCHLIESSLICH mit einem JSON-Objekt mit den Feldern transcript, reply, emotion, secondary_emotion, intensity, remember, growth, expects_reply, tool, tool_args. Kein Text davor oder danach, keine Code-Zäune.';
+  '\n\nAntworte AUSSCHLIESSLICH mit einem JSON-Objekt mit den Feldern transcript, reply, emotion, secondary_emotion, intensity, remember, remember_topic, growth, expects_reply, tool, tool_args. Kein Text davor oder danach, keine Code-Zäune.';
 
 // Von der besten zur einfachsten Anfrageform. Merkt sich pro Modell, welche funktioniert.
 const VARIANTS = [
@@ -336,6 +361,7 @@ function normalize(j, transcript, model) {
     secondary,
     intensity: Math.max(0, Math.min(1, Number(j.intensity) || 0.6)),
     remember: String(j.remember || '').trim(),
+    rememberTopic: TOPIC_IDS.includes(j.remember_topic) ? j.remember_topic : 'sonstiges',
     growth: String(j.growth || '').trim().slice(0, 240),
     expectsReply: j.expects_reply === true,
     model,
@@ -383,7 +409,7 @@ export async function askVision({
     ...history.map((h) => ({ role: h.role, parts: [{ text: h.text }] })),
     { role: 'user', parts: userParts },
   ];
-  const base = { name, facts, mood, lastChatAt, homeStop, self };
+  const base = { name, facts, mood, lastChatAt, homeStop, self, organizer: organizerPrompt() };
   const systems = { search: buildSystem({ ...base, search: true }), plain: buildSystem({ ...base, search: false }) };
 
   const controller = new AbortController();

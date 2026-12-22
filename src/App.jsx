@@ -3,15 +3,21 @@ import { VisionCore } from './core/VisionCore.js';
 import { EMOTIONS, EMOTION_IDS, emotionCss, emotionVoice } from './core/emotions.js';
 import { askVision, quotaStatus, clearQuota, consolidateSelf } from './lib/gemini.js';
 import { Recorder, unlockAudio } from './lib/audio.js';
-import { speak, stopSpeaking, unlock, onVoicesChanged } from './lib/speech.js';
+import { unlock, onVoicesChanged } from './lib/speech.js';
+import { speakReply, stopVoice, lastVoice } from './lib/voice.js';
+import { TTS_VOICES, TTS_MODELS, ttsKey } from './lib/tts.js';
+import { loadFacts, saveFacts, withFact } from './lib/memory.js';
+import { addNote, removeNotes, loadNotes, addEvent, removeEvents, upcomingEvents, eventLine } from './lib/organizer.js';
+import Sidebar from './Sidebar.jsx';
 import { startCamera, stopCamera, grabFrame } from './lib/camera.js';
 import { tap, forEmotion } from './lib/haptics.js';
 import { load, save, remove, loadSettings, DEFAULT_MODELS } from './lib/storage.js';
 import { fmtDayClock, parseLocalIso } from './lib/time.js';
-import { addReminder, listReminders, removeReminders, permissionState, ensurePermission, pendingCount, dueReminders } from './lib/notify.js';
+import { addReminder, addRepeating, listReminders, removeReminders, permissionState, ensurePermission, pendingCount, dueReminders, notifDiag } from './lib/notify.js';
 import { departures, trip } from './lib/transit.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const WEEKDAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
 
 const STATUS = {
   idle: 'Tippe auf den Kern und sprich',
@@ -120,6 +126,9 @@ function Settings({
   onAskNotify,
   selfInfo,
   onResetSelf,
+  voiceInfo,
+  onPreviewVoice,
+  diag,
 }) {
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
   const [modelText, setModelText] = useState(settings.models.join('\n'));
@@ -230,8 +239,64 @@ function Settings({
         </div>
 
         <div className="group">
-          <label className="field">
+          <div className="field">
             <span>Stimme</span>
+            <div className="row2">
+              <button
+                className={'chip wide' + ((settings.ttsEngine || 'gemini') === 'gemini' ? ' sel' : '')}
+                onClick={() => set('ttsEngine', 'gemini')}
+              >
+                Gemini-Stimme
+              </button>
+              <button
+                className={'chip wide' + (settings.ttsEngine === 'ios' ? ' sel' : '')}
+                onClick={() => set('ttsEngine', 'ios')}
+              >
+                iOS-Stimme
+              </button>
+            </div>
+            <small>
+              Die Gemini-Stimme klingt natürlicher und folgt Visions Stimmung. Ihr kostenloses Kontingent ist klein.
+              Ist es leer oder geht etwas schief, spricht Vision automatisch mit der iOS-Stimme weiter.
+            </small>
+          </div>
+
+          <label className="field">
+            <span>Gemini-Stimme wählen</span>
+            <select value={settings.ttsVoice || 'Charon'} onChange={(e) => set('ttsVoice', e.target.value)}>
+              {TTS_VOICES.map(([id, tag]) => (
+                <option key={id} value={id}>
+                  {id} ({tag})
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="row2">
+            <button className="chip wide" onClick={() => onPreviewVoice(settings.ttsVoice || 'Charon')}>
+              Gemini-Stimme vorhören
+            </button>
+            <button className="chip wide" onClick={onTestVoice}>
+              Aktuelle Stimme testen
+            </button>
+          </div>
+          <div className="mstat">
+            <div className={'ms' + (voiceInfo.engine === 'ios' ? ' empty' : '')}>
+              <i />
+              <b>{voiceInfo.engine === 'gemini' ? 'Zuletzt: Gemini (' + voiceInfo.model + ')' : voiceInfo.engine === 'ios' ? 'Zuletzt: iOS-Stimme' : 'Noch nichts gesprochen'}</b>
+              <em />
+            </div>
+            {voiceInfo.engine === 'ios' && voiceInfo.note && <small>Grund: {voiceInfo.note}</small>}
+            {quotaStatus(TTS_MODELS.map(ttsKey)).map((m) => (
+              <div key={m.model} className={'ms' + (m.until ? ' empty' : '')}>
+                <i />
+                <b>{m.model.replace('tts|', '')}</b>
+                <em>{m.until ? 'leer bis ' + fmtDayClock(new Date(m.until)) : 'bereit'}</em>
+              </div>
+            ))}
+          </div>
+
+          <label className="field">
+            <span>iOS-Stimme (Rückfall)</span>
             <select value={settings.voiceURI} onChange={(e) => set('voiceURI', e.target.value)}>
               <option value="">Automatisch (beste deutsche Stimme)</option>
               {voices.map((v) => (
@@ -271,17 +336,13 @@ function Settings({
             </label>
           </div>
 
-          <div className="row2">
-            <button className="chip wide" onClick={onTestVoice}>
-              Stimme testen
-            </button>
-            <button
-              className={'chip wide' + (settings.haptics ? ' sel' : '')}
-              onClick={() => set('haptics', !settings.haptics)}
-            >
-              Haptik {settings.haptics ? 'an' : 'aus'}
-            </button>
-          </div>
+          <button
+            className={'chip wide' + (settings.haptics ? ' sel' : '')}
+            style={{ marginBottom: 14 }}
+            onClick={() => set('haptics', !settings.haptics)}
+          >
+            Haptik {settings.haptics ? 'an' : 'aus'}
+          </button>
         </div>
 
         <div className="group">
@@ -346,19 +407,26 @@ function Settings({
             <span>Erinnerungen</span>
             <div className="row2">
               <button className="chip wide" onClick={onAskNotify}>
-                Benachrichtigungen: {notifState === 'granted' ? 'erlaubt' : notifState === 'denied' ? 'abgelehnt' : 'erlauben'}
+                Benachrichtigungen: {notifState === 'granted' ? 'erlaubt' : notifState === 'denied' ? 'abgelehnt' : 'jetzt erlauben'}
               </button>
               <button className="chip wide" onClick={onTestReminder}>
                 Test in 10 Sekunden
               </button>
             </div>
             <small>
-              Status: {notifState === 'granted' ? 'erlaubt' : notifState === 'denied' ? 'in iOS abgelehnt' : 'noch nicht erlaubt'}
+              Status: {notifState === 'granted' ? 'erlaubt' : notifState === 'denied' ? 'in iOS abgelehnt' : notifState === 'error' ? 'Fehler beim Prüfen' : 'noch nicht erlaubt'}
               {pending !== null ? ' · ' + pending + ' bei iOS vorgemerkt' : ''}. Beim Test die App sofort in den Hintergrund
               schieben (Home-Geste), denn nur dann zeigt iOS das Banner. Ist die App offen, sagt Vision die Erinnerung
               selbst an.
             </small>
-            <small>Sag zum Beispiel: „Erinnere mich in 5 Minuten, dass ich Schokolade kaufen muss.“</small>
+            <small>
+              Technik: {diag.platform}, Plugin {diag.plugin ? 'gefunden' : 'NICHT gefunden'}
+              {diag.error ? ' · Fehler: ' + diag.error : ''}
+            </small>
+            <small>
+              Sag zum Beispiel: „Erinnere mich in 5 Minuten, dass ich Schokolade kaufen muss“, „Weck mich morgen um 7“ oder
+              „Erinnere mich jeden Abend um 22 Uhr ans Dehnen“.
+            </small>
           </div>
         </div>
 
@@ -431,12 +499,16 @@ export default function App() {
   const [textMode, setTextMode] = useState(false);
   const [textValue, setTextValue] = useState('');
   const [voices, setVoices] = useState([]);
-  const [factsCount, setFactsCount] = useState(() => load('facts', []).length);
+  const [factsCount, setFactsCount] = useState(() => loadFacts().length);
   const [notifState, setNotifState] = useState('prompt');
   const [pending, setPending] = useState(null);
   const [boot, setBoot] = useState('intro'); // intro -> ready
   const [listenAuto, setListenAuto] = useState(false);
   const [note, setNote] = useState('');
+  const [side, setSide] = useState(false);
+  const [tick, setTick] = useState(0);
+  const [voiceInfo, setVoiceInfo] = useState(() => lastVoice());
+  const [diag, setDiag] = useState(() => notifDiag());
 
   const canvasRef = useRef(null);
   const videoRef = useRef(null);
@@ -449,7 +521,7 @@ export default function App() {
   const settingsRef = useRef(settings);
   const cameraOnRef = useRef(false);
   const historyRef = useRef(load('history', []));
-  const factsRef = useRef(load('facts', []));
+  const factsRef = useRef(loadFacts());
   const moodRef = useRef({ emotion: 'neutral', intensity: 0.5 });
   const lastChatRef = useRef(load('lastChatAt', 0));
   const progressRef = useRef(Infinity);
@@ -520,15 +592,25 @@ export default function App() {
     document.addEventListener('visibilitychange', onVis);
 
     const offVoices = onVoicesChanged(setVoices);
-    permissionState().then(setNotifState);
+    // Beim Start einmal um Erlaubnis fragen, falls iOS noch nie gefragt wurde (danach gibt es den Eintrag in den iOS-Einstellungen)
+    const askT = setTimeout(async () => {
+      let st = await permissionState();
+      if (st === 'prompt' || st === 'prompt-with-rationale') {
+        await ensurePermission();
+        st = await permissionState();
+      }
+      setNotifState(st);
+      setDiag(notifDiag());
+    }, 2600);
 
     return () => {
       clearTimeout(t);
+      clearTimeout(askT);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
       document.removeEventListener('visibilitychange', onVis);
       offVoices();
-      stopSpeaking();
+      stopVoice();
       if (streamRef.current) stopCamera(streamRef.current, videoRef.current);
       if (core) core.destroy();
     };
@@ -541,8 +623,12 @@ export default function App() {
   useEffect(() => {
     if (coreRef.current) coreRef.current.setLift(showSettings);
     if (showSettings) {
-      permissionState().then(setNotifState);
+      permissionState().then((st) => {
+        setNotifState(st);
+        setDiag(notifDiag());
+      });
       pendingCount().then(setPending);
+      setVoiceInfo(lastVoice());
     }
   }, [showSettings]);
 
@@ -574,6 +660,21 @@ export default function App() {
       set_reminder: async (a) => {
         const text = String(a.text || '').trim();
         if (!text) throw new Error('Es fehlt, woran ich erinnern soll.');
+        if (a.repeat === 'daily' || a.repeat === 'weekly') {
+          const m = String(a.time || '').match(/^(\d{1,2}):(\d{2})/);
+          if (!m) throw new Error('Es fehlt die Uhrzeit (HH:MM).');
+          const weekly = a.repeat === 'weekly';
+          if (weekly && !(a.weekday >= 1 && a.weekday <= 7)) throw new Error('Es fehlt der Wochentag (Montag = 1).');
+          const r = await addRepeating(text, { hour: Number(m[1]), minute: Number(m[2]), weekday: weekly ? Number(a.weekday) : 0 });
+          setNotifState('granted');
+          pendingCount().then(setPending);
+          setTick((n) => n + 1);
+          return (
+            'Wiederkehrende Erinnerung gespeichert: "' + text + '" ' +
+            (weekly ? 'jeden ' + WEEKDAYS[r.weekday - 1] : 'jeden Tag') +
+            ' um ' + String(r.hour).padStart(2, '0') + ':' + String(r.minute).padStart(2, '0') + ' Uhr.'
+          );
+        }
         let at = null;
         if (typeof a.in_minutes === 'number' && a.in_minutes > 0) at = new Date(Date.now() + a.in_minutes * 60000);
         else if (a.when_iso) at = parseLocalIso(a.when_iso);
@@ -581,16 +682,64 @@ export default function App() {
         const r = await addReminder(text, at);
         setNotifState('granted');
         pendingCount().then(setPending);
+        setTick((n) => n + 1);
         return 'Erinnerung gespeichert: "' + text + '" am ' + fmtDayClock(r.at) + ' Uhr.';
       },
       list_reminders: async () => {
         const list = listReminders();
         if (!list.length) return 'Es gibt keine offenen Erinnerungen.';
-        return list.map((r) => '- ' + fmtDayClock(new Date(r.at)) + ' Uhr: ' + r.text).join('\n');
+        return list
+          .map((r) => '- ' + (r.repeat ? (r.repeat === 'weekly' ? 'jeden ' + WEEKDAYS[r.weekday - 1] : 'täglich') + ' ' + String(r.hour).padStart(2, '0') + ':' + String(r.minute).padStart(2, '0') : fmtDayClock(new Date(r.at))) + ' Uhr: ' + r.text)
+          .join('\n');
       },
       cancel_reminder: async (a) => {
         const n = await removeReminders(a.text || '');
+        setTick((x) => x + 1);
+        pendingCount().then(setPending);
         return n ? n + ' Erinnerung(en) gelöscht.' : 'Ich habe keine passende Erinnerung gefunden.';
+      },
+      note_add: async (a) => {
+        addNote(a.text);
+        setTick((n) => n + 1);
+        return 'Notiz gespeichert: "' + String(a.text).trim() + '".';
+      },
+      note_list: async () => {
+        const list = loadNotes();
+        if (!list.length) return 'Es gibt keine Notizen.';
+        return list.map((n) => '- ' + n.text).join('\n');
+      },
+      note_delete: async (a) => {
+        const n = removeNotes(a.text || '');
+        setTick((x) => x + 1);
+        return n ? n + ' Notiz(en) gelöscht.' : 'Ich habe keine passende Notiz gefunden.';
+      },
+      event_add: async (a) => {
+        const at = parseLocalIso(a.when_iso);
+        if (!at) throw new Error('Es fehlt der Zeitpunkt des Termins (when_iso).');
+        addEvent({ title: a.title || a.text, at, place: a.place });
+        setTick((n) => n + 1);
+        let extra = '';
+        const rm = Number(a.remind_minutes);
+        if (rm > 0) {
+          try {
+            await addReminder(String(a.title || a.text).trim() + ' um ' + String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') + ' Uhr', new Date(at.getTime() - rm * 60000));
+            extra = ' Eine Benachrichtigung kommt ' + rm + ' Minuten vorher.';
+            pendingCount().then(setPending);
+          } catch (e) {
+            extra = ' Die Vorab-Benachrichtigung ging nicht: ' + (e && e.message ? e.message : e);
+          }
+        }
+        return 'Termin gespeichert: "' + String(a.title || a.text).trim() + '" am ' + fmtDayClock(at) + ' Uhr.' + extra;
+      },
+      event_list: async (a) => {
+        const list = upcomingEvents(Number(a.days) > 0 ? Number(a.days) : 7);
+        if (!list.length) return 'Es gibt keine Termine in diesem Zeitraum.';
+        return list.map((e) => '- ' + eventLine(e)).join('\n');
+      },
+      event_delete: async (a) => {
+        const n = removeEvents(a.title || a.text || '');
+        setTick((x) => x + 1);
+        return n ? n + ' Termin(e) gelöscht.' : 'Ich habe keinen passenden Termin gefunden.';
       },
       transit_departures: async (a) => {
         return departures(a, home);
@@ -617,21 +766,32 @@ export default function App() {
     applyEmotion(r.emotion, r.secondary, r.intensity);
     progressRef.current = -1;
     setProgress(-1);
-    setSubtitle(r.reply);
-    setSubKey((k) => k + 1);
     if (s.haptics) forEmotion(r.emotion);
+    // Während die Stimme entsteht, denkt Vision noch; mit dem ersten Ton erscheint der Text
+    if (phaseRef.current === 'idle') setPhaseBoth('thinking');
+    const show = () => {
+      setSubtitle(r.reply);
+      setSubKey((k) => k + 1);
+      setPhaseBoth('speaking');
+    };
 
-    setPhaseBoth('speaking');
     if (s.speak) {
       const v = emotionVoice(r.emotion);
-      await speak(r.reply, {
+      await speakReply(r.reply, {
+        apiKey: s.apiKey,
+        engine: s.ttsEngine || 'gemini',
+        voice: s.ttsVoice || 'Charon',
+        emotion: r.emotion,
         voiceURI: s.voiceURI,
         rate: s.rate * v.rate,
         pitch: s.pitch * v.pitch,
         onAmp: (a) => core && core.setAmp(a),
         onProgress: setProg,
+        onStart: show,
       });
+      setVoiceInfo(lastVoice());
     } else {
+      show();
       // Ohne Ton läuft der Text in Lesegeschwindigkeit ein
       const words = r.reply.split(/\s+/).length;
       const total = Math.min(14000, 800 + words * 260);
@@ -644,7 +804,7 @@ export default function App() {
     }
     setProg(Infinity);
     if (epochRef.current !== epoch) return;
-    if (phaseRef.current === 'speaking') {
+    if (phaseRef.current === 'speaking' || phaseRef.current === 'thinking') {
       setPhaseBoth('idle');
       if (core) core.setEmotion(r.emotion, r.secondary, 0.5, r.intensity * 0.7);
       await maybeAutoListen(r, epoch);
@@ -717,10 +877,14 @@ export default function App() {
       ].slice(-40);
       save('history', historyRef.current);
 
-      if (r.remember && !factsRef.current.includes(r.remember)) {
-        factsRef.current = [...factsRef.current, r.remember].slice(-40);
-        save('facts', factsRef.current);
-        setFactsCount(factsRef.current.length);
+      if (r.remember) {
+        const next = withFact(factsRef.current, r.remember, r.rememberTopic);
+        if (next !== factsRef.current) {
+          factsRef.current = next;
+          saveFacts(next);
+          setFactsCount(next.length);
+          setTick((n) => n + 1);
+        }
       }
 
       if (r.growth) growSelf(r.growth);
@@ -787,7 +951,7 @@ export default function App() {
     if (p === 'thinking') return;
     epochRef.current++;
     if (p === 'speaking') {
-      stopSpeaking();
+      stopVoice();
       setProg(Infinity);
       setPhaseBoth('idle');
       if (coreRef.current) coreRef.current.setAmp(0);
@@ -864,25 +1028,40 @@ export default function App() {
     if (settingsRef.current.haptics) forEmotion(id);
   };
 
-  const testVoice = async () => {
+  const testVoice = async (opts = {}) => {
     unlock();
     unlockAudio();
     const s = settingsRef.current;
     const core = coreRef.current;
-    setPhaseBoth('speaking');
-    await speak('Hallo ' + (s.name || 'Mohamed') + '. Ich bin Vision.', {
+    if (phaseRef.current === 'thinking') return;
+    epochRef.current++;
+    setPhaseBoth('thinking');
+    await speakReply('Hallo ' + (s.name || 'Mohamed') + '. Ich bin Vision. Schön, dass du da bist.', {
+      apiKey: s.apiKey,
+      engine: opts.engine || s.ttsEngine || 'gemini',
+      voice: opts.voice || s.ttsVoice || 'Charon',
+      emotion: 'calm',
       voiceURI: s.voiceURI,
       rate: s.rate,
       pitch: s.pitch,
       onAmp: (a) => core && core.setAmp(a),
+      onStart: () => setPhaseBoth('speaking'),
     });
-    if (phaseRef.current === 'speaking') setPhaseBoth('idle');
+    setVoiceInfo(lastVoice());
+    if (phaseRef.current === 'speaking' || phaseRef.current === 'thinking') setPhaseBoth('idle');
   };
+
+  const previewVoice = (voice) => testVoice({ engine: 'gemini', voice });
 
   const askNotify = async () => {
     const ok = await ensurePermission();
     setNotifState(ok ? 'granted' : await permissionState());
     setPending(await pendingCount());
+    setDiag(notifDiag());
+    if (!ok) {
+      const d = notifDiag();
+      setError(d.error ? 'Benachrichtigungen: ' + d.error : 'Benachrichtigungen sind abgelehnt. Erlaube sie in den iOS-Einstellungen für Vision.');
+    }
   };
 
   const testReminder = async () => {
@@ -893,6 +1072,7 @@ export default function App() {
       setError('Test gesetzt. Schiebe die App jetzt in den Hintergrund, in 10 Sekunden kommt das Banner.');
     } catch (e) {
       setError(e && e.message ? e.message : String(e));
+      setDiag(notifDiag());
     }
   };
 
@@ -914,6 +1094,14 @@ export default function App() {
     factsRef.current = [];
     remove('facts');
     setFactsCount(0);
+    setTick((n) => n + 1);
+  };
+
+  const dropFact = (i) => {
+    factsRef.current = factsRef.current.filter((_, j) => j !== i);
+    saveFacts(factsRef.current);
+    setFactsCount(factsRef.current.length);
+    setTick((n) => n + 1);
   };
 
   const hint = note && phase === 'thinking' ? note : phase === 'idle' && !subtitle ? STATUS.idle : phase === 'idle' ? '' : STATUS[phase];
@@ -930,7 +1118,7 @@ export default function App() {
   const showSub = subtitle && phase !== 'thinking' && (phase !== 'listening' || listenAuto);
 
   return (
-    <div className={'app ' + boot + (cameraOn ? ' cam-on' : '') + (showSettings ? ' sheet-open' : '')}>
+    <div className={'app ' + boot + (cameraOn ? ' cam-on' : '') + (showSettings ? ' sheet-open' : '') + (side ? ' side-open' : '')}>
       <canvas ref={canvasRef} className="stage" onClick={handleMic} />
 
       <div className={'cam' + (cameraOn ? ' on' : '')}>
@@ -948,7 +1136,9 @@ export default function App() {
       </div>
 
       <header className="top">
-        <span className="brand">Vision</span>
+        <button className="brand" onClick={() => setSide(true)} aria-label="Seitenleiste">
+          Vision
+        </button>
         <span className="pill glass">
           <i />
           {EMOTIONS[emotionId].label}
@@ -1000,7 +1190,7 @@ export default function App() {
           <button
             className={'ib' + (settings.speak ? '' : ' off')}
             onClick={() => {
-              if (settings.speak) stopSpeaking();
+              if (settings.speak) stopVoice();
               setSettings((s) => ({ ...s, speak: !s.speak }));
             }}
             aria-label="Ton"
@@ -1031,8 +1221,23 @@ export default function App() {
           onAskNotify={askNotify}
           selfInfo={selfInfo}
           onResetSelf={resetSelf}
+          voiceInfo={voiceInfo}
+          onPreviewVoice={previewVoice}
+          diag={diag}
         />
       )}
+
+      <Sidebar
+        open={side}
+        onClose={() => setSide(false)}
+        tick={tick}
+        facts={factsRef.current}
+        onDropFact={dropFact}
+        onChange={() => {
+          setTick((n) => n + 1);
+          pendingCount().then(setPending);
+        }}
+      />
     </div>
   );
 }

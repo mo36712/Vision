@@ -29,6 +29,15 @@ Persönliche KI-App mit leuchtendem Emotions-Kern. Nur für den Eigengebrauch.
 - Kein vorzeitiges Abbrechen mehr beim Sprechen (neue Pausenerkennung, 2,4 Sekunden)
 - Liquid-Glass-Design und neuer Kern
 
+## Neu in Version 4
+
+- Gemini-Stimme (mehrere Stimm-Modelle der Reihe nach, Stimme wählbar und vorhörbar); bei leerem Limit oder Fehler spricht automatisch die iOS-Stimme. In den Einstellungen steht, welche Stimme zuletzt gesprochen hat und warum
+- Neuer, kleinerer Perlen-Kern mit haarfeinen Bahnen, Glow und Kometen beim Nachdenken
+- Versteckte Seitenleiste: auf "Vision" oben links tippen (Termine, Notizen, Erinnerungen, Gedächtnis)
+- Per Sprache: Notizen, Kalendertermine, Wecker, Timer, tägliche und wöchentliche Gewohnheiten
+- Gedächtnis nach Themen (Menschen, Projekte, Gewohnheiten, Vorlieben, Ziele) und einzeln löschbar
+- Benachrichtigungen: fragt beim Start einmal nach, zeigt in den Einstellungen den echten Fehlertext
+
 ## Update installieren
 
 Neue `Vision.ipa` mit demselben Zertifikat und derselben Bundle-ID (`com.mohamed.vision`) signieren und über die alte App installieren. Die alte App nicht vorher löschen, sonst sind Key und Verlauf weg.

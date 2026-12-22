@@ -144,13 +144,13 @@ export class VisionCore {
 
   updateLayoutTarget() {
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    const base = 0.3 * Math.min(aspect, 0.75);
+    const base = 0.255 * Math.min(aspect, 0.75);
     if (this.compact) {
-      this.layoutTarget = { cx: 0, cy: -0.045, r: base * 0.45 };
+      this.layoutTarget = { cx: 0, cy: -0.045, r: base * 0.5 };
     } else if (this.lift) {
-      this.layoutTarget = { cx: 0, cy: 0.3, r: base * 0.8 };
+      this.layoutTarget = { cx: 0, cy: 0.3, r: base * 0.85 };
     } else {
-      this.layoutTarget = { cx: 0, cy: 0.12, r: base };
+      this.layoutTarget = { cx: 0, cy: 0.1, r: base };
     }
   }
 

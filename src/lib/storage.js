@@ -40,6 +40,8 @@ export const DEFAULT_SETTINGS = {
   models: DEFAULT_MODELS,
   name: 'Mohamed',
   voiceURI: '',
+  ttsEngine: 'gemini',
+  ttsVoice: 'Charon',
   rate: 1.0,
   pitch: 1.0,
   haptics: true,

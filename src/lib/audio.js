@@ -75,6 +75,20 @@ async function getRunningContext() {
   return sharedCtx;
 }
 
+// Für die Wiedergabe der Gemini-Stimme: derselbe, bereits freigeschaltete AudioContext
+export async function getPlaybackContext() {
+  return getRunningContext();
+}
+
+// iOS: "playback" macht Web-Audio auch bei aktivem Stumm-Schalter hörbar, "auto" ist für die Aufnahme nötig
+export function setAudioSession(type) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.audioSession) navigator.audioSession.type = type;
+  } catch {
+    // egal
+  }
+}
+
 export class Recorder {
   // silenceMs: so lange darf es still sein, bevor Vision denkt, du bist fertig
   constructor({ onLevel, onAutoStop, maxMs = 120000, silenceMs = 2400, noSpeechMs = 7000, auto = false } = {}) {
@@ -89,6 +103,7 @@ export class Recorder {
   }
 
   async start() {
+    setAudioSession('auto');
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
     });
