@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { VisionCore } from './core/VisionCore.js';
 import { EMOTIONS, EMOTION_IDS, emotionCss, emotionVoice } from './core/emotions.js';
-import { askVision, quotaStatus, clearQuota, consolidateSelf } from './lib/gemini.js';
+import { askVision, quotaStatus, clearQuota, consolidateSelf, testModel } from './lib/gemini.js';
 import { Recorder, unlockAudio } from './lib/audio.js';
 import { unlock, onVoicesChanged } from './lib/speech.js';
 import { speakReply, stopVoice, lastVoice } from './lib/voice.js';
@@ -11,10 +11,11 @@ import { addNote, removeNotes, loadNotes, addEvent, removeEvents, upcomingEvents
 import Sidebar from './Sidebar.jsx';
 import { startCamera, stopCamera, grabFrame } from './lib/camera.js';
 import { tap, forEmotion } from './lib/haptics.js';
-import { load, save, remove, loadSettings, DEFAULT_MODELS } from './lib/storage.js';
+import { load, save, remove, loadSettings, DEFAULT_MODELS, enabledModels } from './lib/storage.js';
 import { fmtDayClock, parseLocalIso } from './lib/time.js';
 import { addReminder, addRepeating, listReminders, removeReminders, permissionState, ensurePermission, pendingCount, dueReminders, notifDiag } from './lib/notify.js';
 import { departures, trip } from './lib/transit.js';
+import { weather } from './lib/weather.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WEEKDAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -131,16 +132,55 @@ function Settings({
   diag,
 }) {
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
-  const [modelText, setModelText] = useState(settings.models.join('\n'));
   const [, force] = useState(0);
   const status = quotaStatus(settings.models);
+  const [tests, setTests] = useState(() => load('modeltest', {}));
+  const [testing, setTesting] = useState('');
+  const testAbort = useRef(null);
+  const off = new Set(settings.modelsOff || []);
+  const onCount = settings.models.filter((m) => !off.has(m)).length;
 
-  const commitModels = () => {
-    const list = [...new Set(modelText.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean))];
-    const next = list.length ? list : DEFAULT_MODELS;
-    set('models', next);
-    setModelText(next.join('\n'));
+  const toggleModel = (m) => {
+    setSettings((cur) => {
+      const curOff = new Set(cur.modelsOff || []);
+      if (curOff.has(m)) curOff.delete(m);
+      else if (cur.models.filter((x) => !curOff.has(x)).length > 1) curOff.add(m);
+      return { ...cur, modelsOff: [...curOff] };
+    });
   };
+
+  const runTests = async () => {
+    if (testing) {
+      if (testAbort.current) testAbort.current.abort();
+      return;
+    }
+    if (!settings.apiKey) return;
+    const ctl = new AbortController();
+    testAbort.current = ctl;
+    const list = [...settings.models];
+    for (const m of list) {
+      if (ctl.signal.aborted) break;
+      setTesting(m);
+      const r = await testModel({ apiKey: settings.apiKey, model: m, withSearch: settings.webSearch !== false, signal: ctl.signal });
+      if (ctl.signal.aborted && r.error === 'abgebrochen') break;
+      setTests((cur) => {
+        const next = { ...cur, [m]: r };
+        save('modeltest', next);
+        return next;
+      });
+    }
+    setTesting('');
+    testAbort.current = null;
+    force((n) => n + 1);
+  };
+
+  useEffect(() => () => {
+    if (testAbort.current) testAbort.current.abort();
+  }, []);
+
+  const secs = (ms) => (ms / 1000).toFixed(1).replace('.', ',') + ' s';
+  const okTimes = settings.models.map((m) => tests[m]).filter((t) => t && t.ok).map((t) => t.ms);
+  const fastest = okTimes.length ? Math.min(...okTimes) : 0;
 
   return (
     <div className="sheet-wrap">
@@ -169,32 +209,49 @@ function Settings({
             <small>Kostenlos in Google AI Studio erstellen. Der Key bleibt nur auf diesem iPhone.</small>
           </label>
 
-          <label className="field">
-            <span>Modelle (stärkstes zuerst)</span>
-            <textarea
-              rows={4}
-              value={modelText}
-              onChange={(e) => setModelText(e.target.value)}
-              onBlur={commitModels}
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-            />
+          <div className="field">
+            <span>Modelle</span>
+            <div className="mlist">
+              {settings.models.map((m) => {
+                const q = status.find((x) => x.model === m);
+                const t = tests[m];
+                const isOn = !off.has(m);
+                const lock = isOn && onCount <= 1;
+                return (
+                  <button key={m} type="button" className={'mbtn' + (isOn ? ' on' : '') + (lock ? ' lock' : '')} onClick={() => toggleModel(m)} aria-pressed={isOn}>
+                    <i className={q && q.until ? 'empty' : ''} />
+                    <span className="mt">
+                      <b>{m}</b>
+                      <small>
+                        {testing === m
+                          ? 'wird getestet …'
+                          : q && q.until
+                            ? 'leer bis ' + fmtDayClock(new Date(q.until))
+                            : t
+                              ? t.ok
+                                ? 'Antwort in ' + secs(t.ms)
+                                : t.error
+                              : 'bereit'}
+                        {testing !== m && t && t.ok && t.search ? (t.search.ok ? ' · Suche ✓ ' + secs(t.search.ms) : ' · Suche ✗ ' + t.search.error) : ''}
+                      </small>
+                    </span>
+                    <em>{t && t.ok && t.ms === fastest && !testing ? 'schnellstes · ' : ''}{isOn ? 'An' : 'Aus'}</em>
+                  </button>
+                );
+              })}
+            </div>
             <small>
-              Ist ein Modell für heute leer, nimmt Vision automatisch das nächste. Die Tageslimits setzen sich um
-              Mitternacht amerikanischer Westküstenzeit zurück, bei dir etwa um 9 Uhr morgens.
+              Tippe auf ein Modell, um es ein- oder auszuschalten. Vision nutzt nur die eingeschalteten, von oben nach unten;
+              ist eines leer oder antwortet nicht, nimmt sie sofort das nächste. Mindestens eines bleibt an. Die Tageslimits
+              setzen sich um Mitternacht amerikanischer Westküstenzeit zurück, bei dir etwa um 9 Uhr morgens.
             </small>
-          </label>
+          </div>
 
           <div className="mstat">
-            {status.map((m) => (
-              <div key={m.model} className={'ms' + (m.until ? ' empty' : '')}>
-                <i />
-                <b>{m.model}</b>
-                <em>{m.until ? 'leer bis ' + fmtDayClock(new Date(m.until)) : 'bereit'}</em>
-              </div>
-            ))}
             <div className="mbtns">
+              <button className="chip sel" onClick={runTests} disabled={!settings.apiKey && !testing}>
+                {testing ? 'Test stoppen' : 'Alle Modelle testen'}
+              </button>
               <button
                 className="chip"
                 onClick={() => {
@@ -207,13 +264,17 @@ function Settings({
               <button
                 className="chip"
                 onClick={() => {
-                  setModelText(DEFAULT_MODELS.join('\n'));
-                  set('models', DEFAULT_MODELS);
+                  setSettings((cur) => ({ ...cur, models: DEFAULT_MODELS, modelsOff: [] }));
                 }}
               >
                 Standardliste
               </button>
             </div>
+            <small>
+              Der Test schickt jedem Modell eine winzige Anfrage und misst die echte Zeit, bei eingeschalteter Websuche
+              prüft er auch, ob das Modell wirklich im Netz sucht. Es wird nichts umgeschaltet, das entscheidest du. Die
+              Zeiten sind eine Momentaufnahme.
+            </small>
           </div>
         </div>
 
@@ -505,6 +566,7 @@ export default function App() {
   const [boot, setBoot] = useState('intro'); // intro -> ready
   const [listenAuto, setListenAuto] = useState(false);
   const [note, setNote] = useState('');
+  const [searchInfo, setSearchInfo] = useState(null);
   const [side, setSide] = useState(false);
   const [tick, setTick] = useState(0);
   const [voiceInfo, setVoiceInfo] = useState(() => lastVoice());
@@ -515,6 +577,7 @@ export default function App() {
   const coreRef = useRef(null);
   const streamRef = useRef(null);
   const recorderRef = useRef(null);
+  const abortRef = useRef(null);
 
   const phaseRef = useRef('idle');
   const epochRef = useRef(0); // wird bei jeder Eingabe von dir erhöht; unterbricht automatische Abläufe
@@ -747,6 +810,9 @@ export default function App() {
       transit_trip: async (a) => {
         return trip(a, home);
       },
+      weather: async (a) => {
+        return weather(a);
+      },
     };
   };
 
@@ -770,6 +836,7 @@ export default function App() {
     // Während die Stimme entsteht, denkt Vision noch; mit dem ersten Ton erscheint der Text
     if (phaseRef.current === 'idle') setPhaseBoth('thinking');
     const show = () => {
+      if (epochRef.current !== epoch) return;
       setSubtitle(r.reply);
       setSubKey((k) => k + 1);
       setPhaseBoth('speaking');
@@ -823,7 +890,7 @@ export default function App() {
       const s = settingsRef.current;
       const batch = next.pending.slice();
       sleep(90000)
-        .then(() => consolidateSelf({ apiKey: s.apiKey, models: s.models, name: s.name || 'Mohamed', image: next.image, notes: batch }))
+        .then(() => consolidateSelf({ apiKey: s.apiKey, models: enabledModels(s), name: s.name || 'Mohamed', image: next.image, notes: batch }))
         .then((image) => {
           if (!image) return;
           const now = selfRef.current;
@@ -842,14 +909,33 @@ export default function App() {
   const converse = async ({ audioB64, text }) => {
     setPhaseBoth('thinking');
     setError('');
+    setSearchInfo(null);
+    const epoch = epochRef.current;
+    const ctl = new AbortController();
+    abortRef.current = ctl;
     const s = settingsRef.current;
     let imageB64 = null;
     if (cameraOnRef.current && videoRef.current) imageB64 = grabFrame(videoRef.current);
 
+    // Statuszeile: welches Modell gerade antwortet und wie lange schon
+    const t0 = Date.now();
+    let step = null;
+    let waitText = '';
+    const compose = () => {
+      const sec = Math.round((Date.now() - t0) / 1000);
+      if (waitText) return waitText;
+      const m = step ? String(step.model).replace(/^gemini-/, '') : '';
+      return (m ? m + (step.total > 1 ? ' · ' + step.index + ' von ' + step.total : '') + ' · ' : 'Ich denke nach · ') + sec + ' s · Tippen bricht ab';
+    };
+    const iv = setInterval(() => {
+      if (epochRef.current === epoch) setNote(compose());
+    }, 1000);
+    setNote(compose());
+
     try {
       const r = await askVision({
         apiKey: s.apiKey,
-        models: s.models,
+        models: enabledModels(s),
         name: s.name || 'Mohamed',
         facts: factsRef.current,
         history: historyRef.current.slice(-24),
@@ -863,10 +949,21 @@ export default function App() {
         imageB64,
         text,
         tools: buildTools(),
-        onWait: (sec) => setNote('Kurz warten, Vision ist gleich wieder frei (' + sec + ' s) …'),
+        signal: ctl.signal,
+        onStep: (st) => {
+          step = st;
+          waitText = '';
+        },
+        onWait: (sec) => {
+          waitText = 'Kurz warten, Vision ist gleich wieder frei (' + sec + ' s) …';
+        },
       });
 
+      clearInterval(iv);
+      // Während des Denkens abgebrochen oder etwas Neues begonnen: Antwort verwerfen
+      if (epochRef.current !== epoch) return;
       setNote('');
+      setSearchInfo({ wanted: r.searchWanted, searched: r.searched, grounded: r.grounded, why: r.searchWhy, usedTools: r.tools && r.tools.length > 0 });
       lastChatRef.current = Date.now();
       save('lastChatAt', lastChatRef.current);
 
@@ -893,9 +990,14 @@ export default function App() {
       setHeard(r.transcript);
       await deliver(r);
     } catch (e) {
+      clearInterval(iv);
+      if ((e && e.cancelled) || epochRef.current !== epoch) return;
       setNote('');
       setError(e && e.message ? e.message : String(e));
       setPhaseBoth('idle');
+    } finally {
+      clearInterval(iv);
+      if (abortRef.current === ctl) abortRef.current = null;
     }
   };
 
@@ -906,14 +1008,17 @@ export default function App() {
     const auto = rec.auto;
     if (coreRef.current) coreRef.current.setAmp(0);
     setPhaseBoth('thinking');
+    const epoch = epochRef.current;
     let result;
     try {
       result = await rec.stop();
     } catch (e) {
+      if (epochRef.current !== epoch) return;
       setError('Aufnahme fehlgeschlagen: ' + (e.message || e));
       setPhaseBoth('idle');
       return;
     }
+    if (epochRef.current !== epoch) return;
     if (!result.heard) {
       setPhaseBoth('idle');
       // Bei automatisch geöffnetem Mikrofon ist Schweigen völlig in Ordnung
@@ -948,8 +1053,17 @@ export default function App() {
     unlock();
     unlockAudio();
     const p = phaseRef.current;
-    if (p === 'thinking') return;
     epochRef.current++;
+    if (p === 'thinking') {
+      // Tippen beim Denken bricht ab
+      if (abortRef.current) abortRef.current.abort();
+      stopVoice();
+      setNote('');
+      setProg(Infinity);
+      setPhaseBoth('idle');
+      if (coreRef.current) coreRef.current.setAmp(0);
+      return;
+    }
     if (p === 'speaking') {
       stopVoice();
       setProg(Infinity);
@@ -1162,6 +1276,10 @@ export default function App() {
           </div>
         ) : (
           <p className="hint">{hint}</p>
+        )}
+        {showSub && searchInfo && searchInfo.grounded && <p className="srch">Mit Websuche beantwortet</p>}
+        {showSub && searchInfo && searchInfo.wanted && !searchInfo.searched && !searchInfo.usedTools && (
+          <p className="srch bad">Ohne Websuche beantwortet: {searchInfo.why || 'Suche war nicht möglich'}</p>
         )}
         {showSub && phase === 'listening' && <p className="hint">{STATUS.listening}</p>}
 

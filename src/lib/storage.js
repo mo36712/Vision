@@ -38,6 +38,7 @@ export const DEFAULT_MODELS = [
 export const DEFAULT_SETTINGS = {
   apiKey: '',
   models: DEFAULT_MODELS,
+  modelsOff: [],
   name: 'Mohamed',
   voiceURI: '',
   ttsEngine: 'gemini',
@@ -63,4 +64,12 @@ export function loadSettings() {
   }
   delete s.model;
   return s;
+}
+
+// Nur die Modelle, die du in den Einstellungen eingeschaltet hast (in Listenreihenfolge). Mindestens eines bleibt an.
+export function enabledModels(settings) {
+  const all = Array.isArray(settings.models) && settings.models.length ? settings.models : DEFAULT_MODELS;
+  const off = new Set(Array.isArray(settings.modelsOff) ? settings.modelsOff : []);
+  const on = all.filter((m) => !off.has(m));
+  return on.length ? on : [all[0]];
 }

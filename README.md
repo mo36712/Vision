@@ -47,3 +47,12 @@ Neue `Vision.ipa` mit demselben Zertifikat und derselben Bundle-ID (`com.mohamed
 - `src/core/` Kern (WebGL-Shader, Partikel) und die 12 Emotionen
 - `src/lib/` Gemini, Mikrofon, Sprachausgabe, Kamera, Haptik
 - `src/App.jsx` Oberfläche
+
+## Neu in Version 5
+
+- Harte Zeitlimits: Antwortet ein Modell nicht innerhalb von 25 Sekunden, nimmt Vision sofort das nächste. Insgesamt wartet sie höchstens 70 Sekunden und sagt dann ehrlich, woran es lag.
+- Beim Denken siehst du, welches Modell gerade antwortet und wie lange schon. Tippen auf den Kern bricht ab.
+- Modelle sind jetzt Knöpfe: antippen schaltet ein oder aus, mindestens eines bleibt an.
+- "Alle Modelle testen" misst die echte Antwortzeit jedes Modells und prüft, ob die Websuche wirklich funktioniert. Es wird nichts automatisch umgeschaltet.
+- Ehrlicher Suchstatus: unter der Antwort steht, ob Vision im Netz gesucht hat, und bei Misserfolg der echte Grund. Ein einmaliger Aussetzer schaltet die Suche nicht mehr für Stunden ab.
+- Neues Wetter-Werkzeug (Open-Meteo, ohne Schlüssel): "Wie ist das Wetter in Stuttgart?" und Vorhersage bis fünf Tage.

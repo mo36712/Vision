@@ -1073,3 +1073,104 @@ button {
   opacity: 0.25;
   pointer-events: none;
 }
+
+/* ---------- Modell-Knöpfe ---------- */
+.mlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+
+.mbtn {
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 14px;
+  text-align: left;
+  color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  font: inherit;
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mbtn:active {
+  transform: scale(0.985);
+}
+
+.mbtn i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.mbtn.on {
+  color: #fff;
+  background: rgba(255, 214, 140, 0.13);
+  border-color: rgba(255, 214, 140, 0.55);
+  box-shadow: 0 0 18px rgba(255, 200, 110, 0.12);
+}
+
+.mbtn.on i {
+  background: #5be37d;
+  box-shadow: 0 0 8px #5be37d;
+}
+
+.mbtn.on i.empty {
+  background: #ff7b6b;
+  box-shadow: 0 0 8px #ff7b6b;
+}
+
+.mbtn.lock {
+  opacity: 0.85;
+}
+
+.mbtn .mt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mbtn b {
+  font-weight: 500;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mbtn small {
+  font-size: 12px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.mbtn em {
+  font-style: normal;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+  white-space: nowrap;
+}
+
+.mbtn.on em {
+  color: #ffd68c;
+}
+
+.srch {
+  margin: 8px 4px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.45);
+  text-align: center;
+}
+
+.srch.bad {
+  color: rgba(255, 170, 150, 0.8);
+}
