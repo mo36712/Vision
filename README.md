@@ -56,3 +56,15 @@ Neue `Vision.ipa` mit demselben Zertifikat und derselben Bundle-ID (`com.mohamed
 - "Alle Modelle testen" misst die echte Antwortzeit jedes Modells und prüft, ob die Websuche wirklich funktioniert. Es wird nichts automatisch umgeschaltet.
 - Ehrlicher Suchstatus: unter der Antwort steht, ob Vision im Netz gesucht hat, und bei Misserfolg der echte Grund. Ein einmaliger Aussetzer schaltet die Suche nicht mehr für Stunden ab.
 - Neues Wetter-Werkzeug (Open-Meteo, ohne Schlüssel): "Wie ist das Wetter in Stuttgart?" und Vorhersage bis fünf Tage.
+
+## Neu in Version 6 (Fehler-Durchgang)
+
+Kompletter Code-Durchgang, 23 Punkte behoben:
+
+- **Mikrofon beim ersten Tippen**: Ein zweiter Tipp während des Mikrofon-Starts erzeugte eine zweite Aufnahme, die die erste ausgebremst hat (nur ~3 Wörter, Mikrofon blieb an). Jetzt gibt es nie zwei Aufnahmen, der Kern zeigt sofort "Zuhören", und das Mikrofon wird in jedem Fehlerfall freigegeben.
+- **Audio**: suspendierter Audio-Kontext wird erneut gestartet (notfalls frisch angelegt), leise Sprache zählt auch bei manuellem Beenden, kurzes Einschwingen ignoriert Knacken und Echo, Aufnahme-Speicher ist begrenzt.
+- **Gehirn**: Antwortet ein Modell leer oder mit Fehler 400, kommt das nächste Modell dran. Erinnerungs-Erkennung nur noch bei echten Bitten. Leere Antwort ergibt eine klare Meldung und landet nicht im Verlauf.
+- **Stimme**: Zahlen wie "14.30" werden nicht mehr mitten im Satz getrennt, harte Zeitgrenze pro Modell, Teil 2 wird erst bestellt, wenn Teil 1 da ist, bei knappem Minutenlimit nur eine Anfrage, Audio-Sitzung wechselt nicht mehr zwischen den Teilen.
+- **App**: gelöschter Termin streicht auch seine Erinnerung, Texteingabe unterbricht Sprechen/Denken/Zuhören, sauberes Verhalten beim Wechsel in den Hintergrund (Kamera, Aufnahme, hängendes Denken), keine doppelte Ansage fälliger Erinnerungen, Gedächtnis bis 400 Einträge (die neuesten 150 gehen in jede Anfrage).
+- **Sicherung**: Einstellungen → "Sicherung kopieren / einlesen" (ohne API-Key). Der Speicher wird zusätzlich als dauerhaft angefordert.
+- **Build festgenagelt**: Alle Bibliotheken mit genauen Versionen, damit ein Build immer dasselbe ergibt.

@@ -304,7 +304,7 @@ function buildBody(systems, contents, v, think, wantSearch) {
   // Wollte der Nutzer Suche, sie lief aber nicht, kennt Vision die ehrliche Lage (systems.failed)
   const system = v.search ? systems.search : wantSearch && systems.failed ? systems.failed : systems.plain;
   const body = {
-    systemInstruction: { parts: [{ text: v.schema ? system : system + LOOSE_NOTE }] },
+    systemInstruction: { parts: [{ text: v.schema ? system : system + (systems.looseNote || LOOSE_NOTE) }] },
     contents,
   };
   if (v.search) body.tools = [{ google_search: {} }];
@@ -367,6 +367,7 @@ async function generateOnce({ apiKey, models, systems, contents, signal, search,
   const level = THINK_LEVEL[speed] || 'low';
   const limit = TIMING.call[speed] || TIMING.call.fast;
   const timedOut = [];
+  let failure = null;
   let searchWhy = '';
 
   for (let mi = 0; mi < order.length; mi++) {
@@ -451,8 +452,10 @@ async function generateOnce({ apiKey, models, systems, contents, signal, search,
         throw new Error('Gemini-Fehler ' + c.status + ': ' + (c.msg || 'unbekannt'));
       }
     }
-    if (!skipModel && lastBad) throw lastBad;
+    // Dieses Modell liefert nichts Brauchbares: das nächste probieren, erst am Ende den Fehler melden
+    if (!skipModel && lastBad) failure = lastBad;
   }
+  if (failure && !timedOut.length) throw failure;
   if (timedOut.length) {
     const e = new Error(
       timedOut.length === 1
@@ -465,7 +468,8 @@ async function generateOnce({ apiKey, models, systems, contents, signal, search,
   throw allBlockedError(models);
 }
 
-const REMINDER_RE = /erinner|wecker|benachrichtig|bescheid (sag|gib)|alarm|piep/i;
+// Nur echte Bitten ('erinnere mich', 'weck mich', 'stell einen Wecker', 'sag mir Bescheid'), nicht 'erinnerst du dich'
+export const REMINDER_RE = /(?<!\b(?:ich|wir)\s)\berinner\w*\s+(mich|uns)\b|\bweck\w*\s+(mich|mir)\b|\b(wecker|timer|alarm)\b.*\b(stell|setz|mach)|\b(stell|setz|mach)\w*\b.*\b(wecker|timer|alarm)\b|\b(sag|gib)\s+(mir\s+)?bescheid\b|\bbenachrichtig\w*\s+(mich|mir)\b/i;
 
 // Sind gerade alle Modelle kurz voll (Minutenlimit), wartet Vision die paar Sekunden ab, statt aufzugeben.
 async function generate(args) {
@@ -608,7 +612,10 @@ export async function askVision({
         });
         continue;
       }
-      return { ...normalize(json, transcript, model), searchWanted: !!search, searched: lastSearch.searched, grounded: lastSearch.grounded, searchWhy: lastSearch.why, tools: used };
+      const out = normalize(json, transcript, model);
+      // Ein unaufgelöster Werkzeug-Platzhalter ist keine Antwort
+      if (/^[.…\s]*$/.test(out.reply)) out.reply = '';
+      return { ...out, searchWanted: !!search, searched: lastSearch.searched, grounded: lastSearch.grounded, searchWhy: lastSearch.why, tools: used };
     }
     throw new Error('Zu viele Werkzeug-Schritte hintereinander.');
   } catch (err) {
@@ -647,7 +654,7 @@ export async function consolidateSelf({ apiKey, models, name, image, notes, sear
     const { json } = await generate({
       apiKey,
       models,
-      systems: { search: system, plain: system },
+      systems: { search: system, plain: system, looseNote: '\n\nAntworte AUSSCHLIESSLICH mit einem JSON-Objekt der Form {"selbstbild": "..."}. Kein Text davor oder danach, keine Code-Zäune.' },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       signal: controller.signal,
       search,

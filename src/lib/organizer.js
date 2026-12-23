@@ -2,6 +2,7 @@
 
 import { load, save } from './storage.js';
 import { fmtDayClock } from './time.js';
+import { removeReminderById } from './notify.js';
 
 const DAY = 24 * 3600 * 1000;
 
@@ -42,13 +43,13 @@ export function loadEvents() {
   return keep.sort((a, b) => a.at - b.at);
 }
 
-export function addEvent({ title, at, place = '' }) {
+export function addEvent({ title, at, place = '', remindId = 0 }) {
   const t = String(title || '').trim().slice(0, 200);
   if (!t) throw new Error('Es fehlt der Titel des Termins.');
   if (!(at instanceof Date) || Number.isNaN(at.getTime())) throw new Error('Es fehlt der Zeitpunkt des Termins.');
   const list = loadEvents();
   const id = (list.reduce((m, e) => Math.max(m, e.id), 0) || 0) + 1;
-  list.push({ id, title: t, at: at.getTime(), place: String(place || '').trim().slice(0, 120) });
+  list.push({ id, title: t, at: at.getTime(), place: String(place || '').trim().slice(0, 120), remindId: Number(remindId) || 0 });
   save('events', list.slice(-300));
   return id;
 }
@@ -59,11 +60,21 @@ export function removeEvents(match) {
   const key = (match || '').trim().toLowerCase();
   const keep = list.filter((e) => !(all || (key && e.title.toLowerCase().includes(key))));
   save('events', keep);
+  dropReminders(list.filter((e) => !keep.includes(e)));
   return list.length - keep.length;
 }
 
+// Wird ein Termin gelöscht, soll auch seine Vorab-Benachrichtigung nicht mehr kommen
+function dropReminders(events) {
+  for (const e of events) {
+    if (e.remindId) removeReminderById(e.remindId).catch(() => {});
+  }
+}
+
 export function removeEventById(id) {
-  save('events', loadEvents().filter((e) => e.id !== id));
+  const list = loadEvents();
+  save('events', list.filter((e) => e.id !== id));
+  dropReminders(list.filter((e) => e.id === id));
 }
 
 export function upcomingEvents(days = 14) {

@@ -2,7 +2,8 @@
 // Lange Antworten werden in zwei Teile geteilt, damit Vision schon spricht, während der Rest noch entsteht.
 
 import { speak as iosSpeak, stopSpeaking as iosStop, splitSentences } from './speech.js';
-import { synthesize, playBuffer, stopPlayback, ttsReady, ttsFreeAt } from './tts.js';
+import { synthesize, playBuffer, stopPlayback, ttsReady, ttsFreeAt, recentRequests } from './tts.js';
+import { setAudioSession } from './audio.js';
 import { fmtClock } from './time.js';
 
 let token = 0;
@@ -101,16 +102,19 @@ export async function speakReply(text, o = {}) {
       return await viaIos(0, 'Gemini-Stimme voll' + (at ? ' bis ' + fmtClock(new Date(at)) + ' Uhr' : ''));
     }
 
-    const parts = planChunks(clean);
-    const jobs = parts.map((p) =>
-      synthesize(p.t, { apiKey, voice, emotion, signal: ac.signal }).then(
+    // Waren in der letzten Minute schon zwei Sprach-Anfragen unterwegs, gibt es nur eine einzige, ungeteilte:
+    // eine zweite würde das Minutenlimit sprengen und mitten in der Antwort auf die iOS-Stimme umschalten.
+    const parts = recentRequests() >= 2 ? [{ t: clean.trim(), off: clean.length - clean.trimStart().length }] : planChunks(clean);
+    const run = (i) =>
+      synthesize(parts[i].t, { apiKey, voice, emotion, signal: ac.signal }).then(
         (r) => ({ ok: true, r }),
         (e) => ({ ok: false, e })
-      )
-    );
+      );
+    // Der zweite Teil wird erst bestellt, wenn der erste zu sprechen beginnt (spart Kontingent, falls du unterbrichst)
+    let job = run(0);
 
     for (let i = 0; i < parts.length; i++) {
-      const res = await jobs[i];
+      const res = await job;
       if (my !== token) return false;
       if (!res.ok) {
         if (res.e && res.e.aborted) return false;
@@ -120,6 +124,7 @@ export async function speakReply(text, o = {}) {
       last = { engine: 'gemini', model: res.r.model, note: 'Stimme ' + voice };
       start();
       const part = parts[i];
+      if (i + 1 < parts.length) job = run(i + 1);
       let ok;
       try {
         ok = await playBuffer(res.r.buffer, {
@@ -140,5 +145,7 @@ export async function speakReply(text, o = {}) {
   } finally {
     if (abort === ac) abort = null;
     start();
+    // Nach der Wiedergabe wieder die Sitzung für die Aufnahme (einmal, nicht zwischen den Teilen)
+    if (my === token) setAudioSession('auto');
   }
 }

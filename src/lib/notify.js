@@ -189,8 +189,11 @@ export async function pendingCount() {
   }
 }
 
-// Einmalige Erinnerungen, die gerade fällig wurden (für die Ansage, wenn die App offen ist)
-export function dueReminders(handled) {
+// Einmalige Erinnerungen, die gerade fällig wurden (für die Ansage, wenn die App offen ist).
+// since: seit wann die App sichtbar ist. Was früher fällig war, hat iOS schon als Banner gezeigt.
+export function dueReminders(handled, since = 0) {
   const now = Date.now();
-  return load('reminders', []).filter((r) => !r.repeat && r.at <= now + 500 && r.at > now - 90000 && !handled.has(r.id));
+  return load('reminders', []).filter(
+    (r) => !r.repeat && r.at <= now + 500 && r.at > now - 90000 && r.at >= since - 500 && !handled.has(r.id)
+  );
 }

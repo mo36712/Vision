@@ -196,84 +196,123 @@ async function post(model, apiKey, body, signal) {
   return { ok: res.ok, status: res.status, data };
 }
 
-// Erzeugt die Sprache für einen Text. Probiert die Modelle der Reihe nach.
-// Wirft einen Fehler mit .reason, wenn nichts klappt (dann nimmt voice.js die iOS-Stimme).
-export async function synthesize(text, { apiKey, voice = 'Charon', emotion = 'neutral', signal, timeoutMs = 40000 } = {}) {
+// Wie oft in der letzten Minute eine Sprach-Anfrage rausging (die kostenlosen Minutenlimits sind winzig)
+const stamps = [];
+export function clearRequestLog() {
+  stamps.length = 0;
+}
+export function recentRequests(ms = 60000) {
+  const now = Date.now();
+  while (stamps.length && now - stamps[0] > ms) stamps.shift();
+  return stamps.length;
+}
+
+// Eine Anfrage mit harter Zeitgrenze. Kehrt auch zurück, wenn die Netzschicht das Abbrechen ignoriert.
+function postTimed(model, apiKey, body, signal, ms) {
+  stamps.push(Date.now());
+  const ac = new AbortController();
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const end = (fn, v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn(v);
+    };
+    const timer = setTimeout(() => {
+      ac.abort();
+      const e = new Error('Zeitüberschreitung');
+      e.name = 'TimeoutError';
+      end(reject, e);
+    }, Math.max(1, ms));
+    const onAbort = () => {
+      ac.abort();
+      const e = new Error('abgebrochen');
+      e.name = 'AbortError';
+      end(reject, e);
+    };
+    if (signal) {
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    post(model, apiKey, body, ac.signal).then((v) => end(resolve, v), (e) => end(reject, e));
+  });
+}
+
+// Erzeugt die Sprache für einen Text. Probiert die Modelle der Reihe nach, jedes höchstens perModelMs lang,
+// insgesamt höchstens timeoutMs. Wirft einen Fehler mit .reason, wenn nichts klappt (dann nimmt voice.js die iOS-Stimme).
+export async function synthesize(text, { apiKey, voice = 'Charon', emotion = 'neutral', signal, timeoutMs = 30000, perModelMs = 12000 } = {}) {
   if (!apiKey) throw failure('Kein API-Key.');
   const order = TTS_MODELS.filter((m) => !blockedUntil(ttsKey(m)));
   if (!order.length) throw failure('Die Gemini-Stimme ist für heute voll.', { allBlocked: true });
 
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  const onAbort = () => ac.abort();
-  if (signal) {
-    if (signal.aborted) ac.abort();
-    else signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  try {
-    let lastReason = 'Die Gemini-Stimme hat nicht geantwortet.';
-    for (const model of order) {
-      let skip = false;
-      for (let fi = startForm(model); fi < FORMS.length && !skip; fi++) {
-        let r;
-        try {
-          r = await post(model, apiKey, buildBody(model, FORMS[fi], text, voice, emotion), ac.signal);
-        } catch (e) {
-          if (signal && signal.aborted) throw failure('abgebrochen', { aborted: true });
-          if (ac.signal.aborted) throw failure('Die Gemini-Stimme war zu langsam.');
+  const deadline = Date.now() + timeoutMs;
+  let lastReason = 'Die Gemini-Stimme hat nicht geantwortet.';
+  for (const model of order) {
+    let skip = false;
+    for (let fi = startForm(model); fi < FORMS.length && !skip; fi++) {
+      const left = deadline - Date.now();
+      if (left < 500) throw failure('Die Gemini-Stimme war zu langsam.');
+      let r;
+      try {
+        r = await postTimed(model, apiKey, buildBody(model, FORMS[fi], text, voice, emotion), signal, Math.min(perModelMs, left));
+      } catch (e) {
+        if ((signal && signal.aborted) || (e && e.name === 'AbortError')) throw failure('abgebrochen', { aborted: true });
+        if (e && e.name === 'TimeoutError') {
+          // Dieses Stimm-Modell hängt: kurz sperren und gleich das nächste nehmen
+          blockModel(ttsKey(model), Date.now() + 60000);
+          lastReason = 'Die Gemini-Stimme war zu langsam.';
+        } else {
           lastReason = 'Keine Verbindung zur Gemini-Stimme.';
-          skip = true;
+        }
+        skip = true;
+        continue;
+      }
+      if (r.ok) {
+        const audio = extractAudio(r.data);
+        if (!audio) {
+          lastReason = 'Die Gemini-Stimme hat kein Audio geliefert.';
+          // leere Antwort: nächste Anfrageform, dann nächstes Modell
           continue;
         }
-        if (r.ok) {
-          const audio = extractAudio(r.data);
-          if (!audio) {
-            lastReason = 'Die Gemini-Stimme hat kein Audio geliefert.';
-            // leere Antwort: nächste Anfrageform, dann nächstes Modell
-            continue;
-          }
-          const ctx = await getPlaybackContext();
-          if (!ctx) throw failure('Audio ist auf diesem Gerät nicht verfügbar.');
-          let buffer;
-          try {
-            buffer = await bytesToBuffer(ctx, b64ToBytes(audio.b64), audio.mime);
-          } catch (e) {
-            lastReason = 'Die Gemini-Stimme war nicht lesbar.';
-            continue;
-          }
-          rememberForm(model, fi);
-          return { buffer, model, form: FORMS[fi] };
+        const ctx = await getPlaybackContext();
+        if (!ctx) throw failure('Audio ist auf diesem Gerät nicht verfügbar.');
+        let buffer;
+        try {
+          buffer = await bytesToBuffer(ctx, b64ToBytes(audio.b64), audio.mime);
+        } catch (e) {
+          lastReason = 'Die Gemini-Stimme war nicht lesbar.';
+          continue;
         }
-        const c = classifyError(r.status, r.data);
-        if (c.kind === 'quota') {
-          blockModel(ttsKey(model), c.until);
-          lastReason = 'Die Gemini-Stimme ist gerade voll.';
-          skip = true;
-        } else if (c.kind === 'missing') {
-          blockModel(ttsKey(model), Date.now() + 24 * 3600 * 1000);
-          lastReason = 'Das Stimm-Modell ' + model + ' gibt es nicht.';
-          skip = true;
-        } else if (c.kind === 'busy') {
-          blockModel(ttsKey(model), Date.now() + 20000);
-          lastReason = 'Die Gemini-Stimme ist gerade überlastet.';
-          skip = true;
-        } else if (c.kind === 'bad') {
-          lastReason = 'Stimm-Anfrage abgelehnt: ' + (c.msg || '400');
-          // nächste, einfachere Anfrageform
-        } else if (c.status === 401 || c.status === 403) {
-          throw failure('API-Key für die Stimme abgelehnt (' + c.status + ').');
-        } else {
-          lastReason = 'Gemini-Stimme: Fehler ' + c.status;
-          skip = true;
-        }
+        rememberForm(model, fi);
+        return { buffer, model, form: FORMS[fi] };
+      }
+      const c = classifyError(r.status, r.data);
+      if (c.kind === 'quota') {
+        blockModel(ttsKey(model), c.until);
+        lastReason = 'Die Gemini-Stimme ist gerade voll.';
+        skip = true;
+      } else if (c.kind === 'missing') {
+        blockModel(ttsKey(model), Date.now() + 24 * 3600 * 1000);
+        lastReason = 'Das Stimm-Modell ' + model + ' gibt es nicht.';
+        skip = true;
+      } else if (c.kind === 'busy') {
+        blockModel(ttsKey(model), Date.now() + 20000);
+        lastReason = 'Die Gemini-Stimme ist gerade überlastet.';
+        skip = true;
+      } else if (c.kind === 'bad') {
+        lastReason = 'Stimm-Anfrage abgelehnt: ' + (c.msg || '400');
+        // nächste, einfachere Anfrageform
+      } else if (c.status === 401 || c.status === 403) {
+        throw failure('API-Key für die Stimme abgelehnt (' + c.status + ').');
+      } else {
+        lastReason = 'Gemini-Stimme: Fehler ' + c.status;
+        skip = true;
       }
     }
-    throw failure(lastReason);
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onAbort);
   }
+  throw failure(lastReason);
 }
 
 /* ---------- Wiedergabe ---------- */
@@ -354,7 +393,6 @@ export async function playBuffer(buffer, { onAmp = () => {}, onProgress = () => 
       } catch {
         // egal
       }
-      setAudioSession('auto');
       onAmp(0);
       if (current && current.src === src) current = null;
       resolve(ok);

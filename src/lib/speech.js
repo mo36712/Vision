@@ -32,9 +32,13 @@ export function onVoicesChanged(cb) {
   return () => synth.removeEventListener('voiceschanged', fn);
 }
 
-// iOS erlaubt Sprache erst nach einer Berührung. Beim ersten Tippen einmal "entsperren".
+// iOS erlaubt Sprache erst nach einer Berührung. Einmal "entsperren" genügt (jedes weitere stumme Sprechen
+// würde nur die Audio-Sitzung stören, zum Beispiel beim Start des Mikrofons).
+let unlocked = false;
+
 export function unlock() {
-  if (!synth) return;
+  if (!synth || unlocked) return;
+  unlocked = true;
   try {
     const u = new SpeechSynthesisUtterance(' ');
     u.volume = 0;
@@ -69,16 +73,61 @@ function prepare(text) {
   return text.replace(/\bVISION\b/g, 'Vision');
 }
 
+// Abkürzungen, nach denen ein Punkt keinen Satz beendet ("z. B.", "ca.", "Dr.")
+const ABBR = new Set(['z', 'd', 'u', 'v', 'a', 'bzw', 'ca', 'ggf', 'evtl', 'dr', 'prof', 'nr', 'str', 'inkl', 'vgl', 'usw', 'etc', 'ggü', 'sog', 'bspw', 'mio', 'mrd', 'tel', 'ev']);
+const MONTH = /^(januar|februar|märz|maerz|april|mai|juni|juli|august|september|oktober|november|dezember|jan|feb|mär|apr|jun|jul|aug|sep|sept|okt|nov|dez|uhr|jahrhundert|jahrhunderts|platz|mal)\b/i;
+
+// Teilt in Sätze. Punkte in Zahlen ("14.30", "3.5"), Datumsangaben ("am 24. Dezember") und Abkürzungen
+// ("z. B.") beenden keinen Satz. Im Zweifel wird eher nicht geteilt, das kostet nur eine Pause weniger.
+// Liefert { t, off }: Text und Zeichenposition im Original.
 export function splitSentences(text) {
-  const re = /[^.!?…\n]+[.!?…]*\s*/g;
   const out = [];
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    const raw = m[0];
-    const lead = raw.length - raw.trimStart().length;
+  const n = text.length;
+  let start = 0;
+  const push = (end) => {
+    const raw = text.slice(start, end);
     const t = raw.trim();
-    if (t) out.push({ t, off: m.index + lead });
+    if (t) out.push({ t, off: start + (raw.length - raw.trimStart().length) });
+    start = end;
+  };
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c === '\n') {
+      push(i);
+      start = i + 1;
+      i++;
+      continue;
+    }
+    if (c === '!' || c === '?' || c === '…' || c === '.') {
+      let j = i;
+      while (j + 1 < n && '.!?…'.includes(text[j + 1])) j++;
+      const run = text.slice(i, j + 1);
+      let isEnd = true;
+      if (run === '.') {
+        const prev = text[i - 1] || '';
+        const next = text[i + 1] || '';
+        const before = text.slice(0, i).match(/([\p{L}\p{N}]+)$/u);
+        const word = before ? before[1] : '';
+        const after = text.slice(i + 1).match(/^\s*([\p{L}\p{N}]+)/u);
+        const nextWord = after ? after[1] : '';
+        if (/\d/.test(prev) && /\d/.test(next)) isEnd = false;
+        else if (word && /^\d+$/.test(word) && nextWord && (/^\p{Ll}/u.test(nextWord) || MONTH.test(nextWord))) isEnd = false;
+        else if (word && (/^\p{L}$/u.test(word) || ABBR.has(word.toLowerCase()) || /str$/i.test(word)) && nextWord) isEnd = false;
+      }
+      if (isEnd) {
+        let k = j + 1;
+        while (k < n && ')"\'“”»“'.includes(text[k])) k++;
+        push(k);
+        i = k;
+        continue;
+      }
+      i = j + 1;
+      continue;
+    }
+    i++;
   }
+  push(n);
   return out.length ? out : [{ t: text.trim(), off: 0 }];
 }
 

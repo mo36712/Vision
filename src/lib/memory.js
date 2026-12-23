@@ -13,7 +13,9 @@ export const TOPICS = {
 };
 export const TOPIC_IDS = Object.keys(TOPICS);
 
-const MAX = 120;
+// So viele Einträge werden gespeichert; im Gespräch kennt Vision die neuesten PROMPT_MAX davon
+export const MAX = 400;
+export const PROMPT_MAX = 150;
 
 const norm = (f) => {
   if (typeof f === 'string') return { t: f, k: 'sonstiges' };
@@ -43,8 +45,9 @@ export function withoutFact(list, index) {
 }
 
 // Für den System-Prompt: nach Themen gruppiert
-export function factsPrompt(facts) {
-  if (!facts.length) return '- (noch nichts bekannt)';
+export function factsPrompt(all) {
+  if (!all.length) return '- (noch nichts bekannt)';
+  const facts = all.slice(-PROMPT_MAX);
   const out = [];
   for (const id of TOPIC_IDS) {
     const items = facts.filter((f) => f.k === id);

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { loadNotes, addNote, removeNoteById, upcomingEvents, removeEventById, eventLine } from './lib/organizer.js';
 import { listReminders, removeReminderById } from './lib/notify.js';
-import { TOPICS, TOPIC_IDS } from './lib/memory.js';
+import { TOPICS, TOPIC_IDS, PROMPT_MAX } from './lib/memory.js';
 import { fmtDayClock } from './lib/time.js';
 
 const WEEKDAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -139,6 +139,9 @@ export default function Sidebar({ open, onClose, tick, onChange, facts, onDropFa
           {tab === 'gedaechtnis' && (
             <>
               {facts.length === 0 && empty('Vision hat sich noch nichts gemerkt. Er merkt sich Dauerhaftes aus euren Gesprächen.')}
+              {facts.length > PROMPT_MAX && (
+                <p className="empty">Vision kennt im Gespräch die neuesten {PROMPT_MAX} von {facts.length} Einträgen. Ältere bleiben gespeichert.</p>
+              )}
               {TOPIC_IDS.map((id) => {
                 const items = facts.map((f, i) => ({ f, i })).filter((x) => x.f.k === id);
                 if (!items.length) return null;

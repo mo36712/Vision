@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { VisionCore } from './core/VisionCore.js';
 import { EMOTIONS, EMOTION_IDS, emotionCss, emotionVoice } from './core/emotions.js';
 import { askVision, quotaStatus, clearQuota, consolidateSelf, testModel } from './lib/gemini.js';
-import { Recorder, unlockAudio } from './lib/audio.js';
+import { Recorder, unlockAudio, MIN_PEAK } from './lib/audio.js';
 import { unlock, onVoicesChanged } from './lib/speech.js';
 import { speakReply, stopVoice, lastVoice } from './lib/voice.js';
 import { TTS_VOICES, TTS_MODELS, ttsKey } from './lib/tts.js';
@@ -16,6 +16,7 @@ import { fmtDayClock, parseLocalIso } from './lib/time.js';
 import { addReminder, addRepeating, listReminders, removeReminders, permissionState, ensurePermission, pendingCount, dueReminders, notifDiag } from './lib/notify.js';
 import { departures, trip } from './lib/transit.js';
 import { weather } from './lib/weather.js';
+import { exportBackup, importBackup } from './lib/backup.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WEEKDAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
@@ -133,6 +134,8 @@ function Settings({
 }) {
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
   const [, force] = useState(0);
+  const [backupText, setBackupText] = useState('');
+  const [backupMsg, setBackupMsg] = useState('');
   const status = quotaStatus(settings.models);
   const [tests, setTests] = useState(() => load('modeltest', {}));
   const [testing, setTesting] = useState('');
@@ -177,6 +180,28 @@ function Settings({
   useEffect(() => () => {
     if (testAbort.current) testAbort.current.abort();
   }, []);
+
+  const copyBackup = async () => {
+    const text = exportBackup();
+    try {
+      await navigator.clipboard.writeText(text);
+      setBackupText('');
+      setBackupMsg('Sicherung kopiert. Füge sie irgendwo ein, wo du sie aufheben willst (zum Beispiel in Notizen).');
+    } catch {
+      setBackupText(text);
+      setBackupMsg('Kopieren ging nicht automatisch. Halte den Text unten gedrückt, wähle "Alles auswählen" und kopiere ihn.');
+    }
+  };
+
+  const restoreBackup = () => {
+    try {
+      const n = importBackup(backupText);
+      setBackupMsg(n + ' Bereiche eingelesen. Vision startet neu …');
+      setTimeout(() => window.location.reload(), 900);
+    } catch (e) {
+      setBackupMsg(e && e.message ? e.message : String(e));
+    }
+  };
 
   const secs = (ms) => (ms / 1000).toFixed(1).replace('.', ',') + ' s';
   const okTimes = settings.models.map((m) => tests[m]).filter((t) => t && t.ok).map((t) => t.ms);
@@ -441,8 +466,9 @@ function Settings({
               {settings.webSearch ? 'Websuche an: Vision recherchiert Aktuelles' : 'Websuche aus'}
             </button>
             <small>
-              Vision sucht selbst im Internet, wenn es um Neues geht (Produkte, Nachrichten, Preise, Wetter). Kostenlos
-              sind monatlich 5000 Suchanfragen. Ist die Suche aus oder geht sie nicht, antwortet er aus seinem Wissen.
+              Vision sucht selbst im Internet, wenn es um Neues geht (Produkte, Nachrichten, Preise). Das kostenlose
+              Suchkontingent ist begrenzt. Ist die Suche aus oder geht sie nicht, antwortet er aus seinem Wissen, und unter der
+              Antwort steht dann der Grund. Das Wetter holt Vision unabhängig davon.
             </small>
           </div>
         </div>
@@ -530,6 +556,34 @@ function Settings({
           </div>
         </div>
 
+        <div className="group">
+          <div className="field">
+            <span>Sicherung</span>
+            <div className="row2">
+              <button className="chip wide" onClick={copyBackup}>
+                Sicherung kopieren
+              </button>
+              <button className="chip wide" onClick={restoreBackup} disabled={!backupText.trim()}>
+                Sicherung einlesen
+              </button>
+            </div>
+            <textarea
+              value={backupText}
+              onChange={(e) => setBackupText(e.target.value)}
+              placeholder="Zum Einlesen: Sicherung hier einfügen"
+              rows={3}
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+            />
+            {backupMsg && <small>{backupMsg}</small>}
+            <small>
+              Enthält Gedächtnis, Notizen, Termine, Verlauf, Selbstbild und Einstellungen, aber nicht deinen API-Key und
+              nicht die Erinnerungen bei iOS. Hilft, wenn die App einmal neu installiert werden muss.
+            </small>
+          </div>
+        </div>
+
         <div className="row2">
           <button className="chip wide danger" onClick={onClearHistory}>
             Verlauf löschen
@@ -578,6 +632,9 @@ export default function App() {
   const streamRef = useRef(null);
   const recorderRef = useRef(null);
   const abortRef = useRef(null);
+  const facingRef = useRef('environment');
+  const hiddenAtRef = useRef(0);
+  const visibleSinceRef = useRef(Date.now());
 
   const phaseRef = useRef('idle');
   const epochRef = useRef(0); // wird bei jeder Eingabe von dir erhöht; unterbricht automatische Abläufe
@@ -639,17 +696,54 @@ export default function App() {
     const onVis = () => {
       if (!core) return;
       if (document.hidden) {
+        hiddenAtRef.current = Date.now();
         core.stop();
+        // Mikrofon und Sprache gehören nicht in den Hintergrund
         if (recorderRef.current) {
-          recorderRef.current.cancel();
+          const rec = recorderRef.current;
           recorderRef.current = null;
+          rec.cancel();
+          epochRef.current++;
           phaseRef.current = 'idle';
           setPhase('idle');
           core.setState('idle');
+        } else if (phaseRef.current === 'speaking') {
+          epochRef.current++;
+          stopVoice();
+          setProg(Infinity);
+          phaseRef.current = 'idle';
+          setPhase('idle');
+          core.setState('idle');
+          core.setAmp(0);
         }
       } else {
         core.resize();
         core.start();
+        visibleSinceRef.current = Date.now();
+        unlockAudio();
+        // Antwortete Vision gerade, als du die App verlassen hast, ist die Anfrage meist tot: sauber abbrechen
+        if (phaseRef.current === 'thinking' && Date.now() - hiddenAtRef.current > 4000) {
+          epochRef.current++;
+          if (abortRef.current) abortRef.current.abort();
+          stopVoice();
+          setNote('');
+          setProg(Infinity);
+          phaseRef.current = 'idle';
+          setPhase('idle');
+          core.setState('idle');
+          setError('Ich wurde unterbrochen, weil die App im Hintergrund war. Frag mich bitte noch einmal.');
+        }
+        // Die Kamera pausiert iOS im Hintergrund: Bild wieder anwerfen
+        if (cameraOnRef.current) {
+          const tr = streamRef.current && streamRef.current.getVideoTracks()[0];
+          if (!tr || tr.readyState === 'ended') {
+            stopCamera(streamRef.current, videoRef.current);
+            streamRef.current = null;
+            openCamera(facingRef.current);
+          } else if (videoRef.current) {
+            videoRef.current.play().catch(() => {});
+          }
+        }
       }
     };
     document.addEventListener('visibilitychange', onVis);
@@ -699,11 +793,16 @@ export default function App() {
   useEffect(() => {
     const id = setInterval(async () => {
       if (document.hidden || phaseRef.current !== 'idle') return;
-      const due = dueReminders(handledRef.current);
+      // Nur Erinnerungen, die fällig wurden, während die App offen war (sonst hat iOS schon ein Banner gezeigt)
+      const due = dueReminders(handledRef.current, visibleSinceRef.current);
       if (!due.length) return;
       for (const r of due) handledRef.current.add(r.id);
       const text = 'Erinnerung: ' + due.map((r) => r.text).join('. Und ') + '.';
-      await deliver({ reply: text, emotion: 'curiosity', secondary: 'warmth', intensity: 0.8, expectsReply: false });
+      try {
+        await deliver({ reply: text, emotion: 'curiosity', secondary: 'warmth', intensity: 0.8, expectsReply: false });
+      } catch {
+        if (phaseRef.current !== 'idle') setPhaseBoth('idle');
+      }
     }, 1500);
     return () => clearInterval(id);
   }, []);
@@ -779,20 +878,23 @@ export default function App() {
       event_add: async (a) => {
         const at = parseLocalIso(a.when_iso);
         if (!at) throw new Error('Es fehlt der Zeitpunkt des Termins (when_iso).');
-        addEvent({ title: a.title || a.text, at, place: a.place });
-        setTick((n) => n + 1);
+        const title = String(a.title || a.text || '').trim();
         let extra = '';
+        let remindId = 0;
         const rm = Number(a.remind_minutes);
         if (rm > 0) {
           try {
-            await addReminder(String(a.title || a.text).trim() + ' um ' + String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') + ' Uhr', new Date(at.getTime() - rm * 60000));
+            const rr = await addReminder(title + ' um ' + String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') + ' Uhr', new Date(at.getTime() - rm * 60000));
+            remindId = rr.id;
             extra = ' Eine Benachrichtigung kommt ' + rm + ' Minuten vorher.';
             pendingCount().then(setPending);
           } catch (e) {
             extra = ' Die Vorab-Benachrichtigung ging nicht: ' + (e && e.message ? e.message : e);
           }
         }
-        return 'Termin gespeichert: "' + String(a.title || a.text).trim() + '" am ' + fmtDayClock(at) + ' Uhr.' + extra;
+        addEvent({ title, at, place: a.place, remindId });
+        setTick((n) => n + 1);
+        return 'Termin gespeichert: "' + title + '" am ' + fmtDayClock(at) + ' Uhr.' + extra;
       },
       event_list: async (a) => {
         const list = upcomingEvents(Number(a.days) > 0 ? Number(a.days) : 7);
@@ -962,6 +1064,12 @@ export default function App() {
       clearInterval(iv);
       // Während des Denkens abgebrochen oder etwas Neues begonnen: Antwort verwerfen
       if (epochRef.current !== epoch) return;
+      if (!r.reply || /^[.…\s]*$/.test(r.reply)) {
+        setNote('');
+        setError('Vision hat keine Antwort formuliert. Frag bitte noch einmal.');
+        setPhaseBoth('idle');
+        return;
+      }
       setNote('');
       setSearchInfo({ wanted: r.searchWanted, searched: r.searched, grounded: r.grounded, why: r.searchWhy, usedTools: r.tools && r.tools.length > 0 });
       lastChatRef.current = Date.now();
@@ -1001,12 +1109,23 @@ export default function App() {
     }
   };
 
-  const finishListening = async () => {
+  // which: die Aufnahme, die das Ende meldet. Ein veraltetes Signal einer anderen Aufnahme darf die laufende nie beenden.
+  const finishListening = async (which) => {
     const rec = recorderRef.current;
+    if (which && which !== rec) {
+      which.cancel();
+      return;
+    }
     if (!rec) return;
     recorderRef.current = null;
     const auto = rec.auto;
     if (coreRef.current) coreRef.current.setAmp(0);
+    if (rec.starting) {
+      // Das Mikrofon startet noch: abbrechen, der Start räumt selbst auf
+      rec.stop();
+      setPhaseBoth('idle');
+      return;
+    }
     setPhaseBoth('thinking');
     const epoch = epochRef.current;
     let result;
@@ -1019,7 +1138,9 @@ export default function App() {
       return;
     }
     if (epochRef.current !== epoch) return;
-    if (!result.heard) {
+    // Von Hand beendet: auch eine leise Stimme zählt, solange der Pegel über dem Rauschen lag
+    const heardSomething = result.heard || (!auto && result.peak >= MIN_PEAK && result.seconds > 0.5);
+    if (!heardSomething) {
       setPhaseBoth('idle');
       // Bei automatisch geöffnetem Mikrofon ist Schweigen völlig in Ordnung
       if (!auto) setError('Ich habe nichts gehört. Tippe und sprich noch einmal.');
@@ -1029,48 +1150,59 @@ export default function App() {
   };
 
   const startListening = async ({ auto = false } = {}) => {
+    // Läuft schon eine Aufnahme (oder startet gerade eine), gibt es nie eine zweite
+    if (recorderRef.current) return;
     setError('');
     if (!auto) setHeard('');
     const core = coreRef.current;
     const rec = new Recorder({
       onLevel: (l) => core && core.setAmp(l),
-      onAutoStop: () => finishListening(),
+      onAutoStop: (r) => finishListening(r),
       auto,
     });
-    try {
-      await rec.start();
-    } catch (e) {
-      if (!auto) setError('Mikrofon nicht verfügbar: ' + (e && e.message ? e.message : e));
-      return;
-    }
     recorderRef.current = rec;
     setListenAuto(auto);
+    // Sofort sichtbar machen, dass es losgeht: sonst tippt man beim ersten Mal doppelt
     setPhaseBoth('listening');
+    let started = false;
+    try {
+      started = await rec.start();
+    } catch (e) {
+      if (recorderRef.current === rec) {
+        recorderRef.current = null;
+        setPhaseBoth('idle');
+        if (!auto) setError('Mikrofon nicht verfügbar: ' + (e && e.message ? e.message : e));
+      }
+      return;
+    }
+    if (!started) return; // beim Starten abgebrochen
+    if (recorderRef.current !== rec) {
+      rec.cancel(); // inzwischen ersetzt oder beendet
+      return;
+    }
     if (settingsRef.current.haptics) tap('light');
+  };
+
+  // Unterbricht Denken oder Sprechen sofort
+  const interrupt = (p) => {
+    epochRef.current++;
+    if (p === 'thinking' && abortRef.current) abortRef.current.abort();
+    stopVoice();
+    setNote('');
+    setProg(Infinity);
+    setPhaseBoth('idle');
+    if (coreRef.current) coreRef.current.setAmp(0);
   };
 
   const handleMic = async () => {
     unlock();
     unlockAudio();
     const p = phaseRef.current;
+    if (p === 'thinking' || p === 'speaking') {
+      interrupt(p);
+      return;
+    }
     epochRef.current++;
-    if (p === 'thinking') {
-      // Tippen beim Denken bricht ab
-      if (abortRef.current) abortRef.current.abort();
-      stopVoice();
-      setNote('');
-      setProg(Infinity);
-      setPhaseBoth('idle');
-      if (coreRef.current) coreRef.current.setAmp(0);
-      return;
-    }
-    if (p === 'speaking') {
-      stopVoice();
-      setProg(Infinity);
-      setPhaseBoth('idle');
-      if (coreRef.current) coreRef.current.setAmp(0);
-      return;
-    }
     if (p === 'listening') {
       await finishListening();
       return;
@@ -1087,14 +1219,24 @@ export default function App() {
     e.preventDefault();
     unlock();
     unlockAudio();
-    epochRef.current++;
     const t = textValue.trim();
-    if (!t || phaseRef.current !== 'idle') return;
+    if (!t) return;
     if (!settingsRef.current.apiKey) {
       setShowSettings(true);
       setError('Trage zuerst deinen Gemini-Key ein.');
       return;
     }
+    // Wer schreibt, während Vision spricht oder denkt oder zuhört, unterbricht sie
+    const p = phaseRef.current;
+    if (p === 'listening') {
+      const rec = recorderRef.current;
+      recorderRef.current = null;
+      if (rec) rec.cancel();
+      interrupt(p);
+    } else if (p === 'thinking' || p === 'speaking') {
+      interrupt(p);
+    }
+    epochRef.current++;
     setTextValue('');
     setHeard(t);
     await converse({ text: t });
@@ -1104,6 +1246,7 @@ export default function App() {
   const openCamera = async (face) => {
     try {
       streamRef.current = await startCamera(videoRef.current, face);
+      facingRef.current = face;
       cameraOnRef.current = true;
       setCameraOn(true);
       if (coreRef.current) coreRef.current.setCompact(true);
@@ -1147,8 +1290,8 @@ export default function App() {
     unlockAudio();
     const s = settingsRef.current;
     const core = coreRef.current;
-    if (phaseRef.current === 'thinking') return;
-    epochRef.current++;
+    if (phaseRef.current === 'thinking' || phaseRef.current === 'listening') return;
+    const epoch = ++epochRef.current;
     setPhaseBoth('thinking');
     await speakReply('Hallo ' + (s.name || 'Mohamed') + '. Ich bin Vision. Schön, dass du da bist.', {
       apiKey: s.apiKey,
@@ -1159,10 +1302,12 @@ export default function App() {
       rate: s.rate,
       pitch: s.pitch,
       onAmp: (a) => core && core.setAmp(a),
-      onStart: () => setPhaseBoth('speaking'),
+      onStart: () => {
+        if (epochRef.current === epoch) setPhaseBoth('speaking');
+      },
     });
     setVoiceInfo(lastVoice());
-    if (phaseRef.current === 'speaking' || phaseRef.current === 'thinking') setPhaseBoth('idle');
+    if (epochRef.current === epoch && (phaseRef.current === 'speaking' || phaseRef.current === 'thinking')) setPhaseBoth('idle');
   };
 
   const previewVoice = (voice) => testVoice({ engine: 'gemini', voice });

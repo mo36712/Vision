@@ -1174,3 +1174,7 @@ button {
 .srch.bad {
   color: rgba(255, 170, 150, 0.8);
 }
+
+.chip:disabled {
+  opacity: 0.4;
+}
